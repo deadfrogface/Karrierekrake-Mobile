@@ -1,14 +1,26 @@
 {
   "project": "Karrierekrake",
   "stage": "In Arbeit",
-  "updated": "2026-11-27T09:02:00.000Z",
-  "now": "Mobile Version von Karrierekrake (vereinfachte Oberfläche, ohne lokales Modell).",
-  "next": [],
-  "blockers": [],
+  "updated": "2026-12-02T10:30:00.000Z",
+  "now": "Handy-App (BeeWare/Toga) und Desktop-Korrekturen im Integrationszweig claude/fertigstellen-mobile – wartet auf Prüfung und Merge.",
+  "next": [
+    "PR claude/fertigstellen-mobile prüfen und mergen",
+    "Desktop-PR 221 mergen, dann Handy erneut mit Desktop-main abgleichen",
+    "APK per Knopfdruck bauen (Workflow „Mobile app“) und auf dem Handy testen",
+    "Entscheiden: Cloud-KI für Lebensläufe auf dem Handy (Studio-Regel: nie an Cloud-KI)"
+  ],
+  "blockers": [
+    "Cloud-KI-Import von Lebensläufen widerspricht der Studio-Regel – Entscheidung des Nutzers nötig"
+  ],
   "tagline": "Karrierekrake fürs Handy: vereinfachte Oberfläche, ohne lokales KI-Modell.",
   "color": "#3f7a55",
   "icon": "assets/brand/icons/icon-256.png",
   "log": [
+    {
+      "date": "2026-12-02",
+      "summary": "Handy-App-Zweig übernommen, Pakete gepinnt, CI ohne PR-Läufe mit Sicherheitsjob, Riesendateien aufgeteilt, Desktop-Fixes (Download-Fortsetzen, Portal-Schutz, Gratis-Test) portiert; Check 54 → 92 %.",
+      "by": "Claude Code"
+    },
     {
       "date": "2026-11-27",
       "summary": "Statusdatei für DFF Studios angelegt (Stand, nächste Schritte, Aussehen).",
