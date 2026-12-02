@@ -253,9 +253,3 @@ CREATE INDEX IF NOT EXISTS idx_recruiting_contacts_case ON recruiting_contacts(c
 CREATE INDEX IF NOT EXISTS idx_recruiting_contacts_cache ON recruiting_contacts(cache_key);
 CREATE INDEX IF NOT EXISTS idx_recruiting_contacts_status ON recruiting_contacts(status);
 """
-
-
-# Events the user or the app records themselves; everything else (confirmation, invitation, offer,
-# rejection, request for documents) is a sign of life from the employer.
-_NOT_A_REPLY = frozenset({"APPLICATION_CREATED", "APPLICATION_SENT", "FOLLOWUP_SENT", "WITHDRAWN", "GHOSTED",
-                          "ARCHIVED", "MANUAL_OVERRIDE"})

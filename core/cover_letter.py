@@ -105,7 +105,6 @@ from core.cover_letter_wording import (  # noqa: F401  (ausgelagert, Namen bleib
     _ad_language,
     _apply_greeting,
     _approved_body,
-    _assign_cover_facts,
     _bare_station,
     _boundary_pattern,
     _bounded_phrase,
@@ -140,7 +139,6 @@ from core.cover_letter_wording import (  # noqa: F401  (ausgelagert, Namen bleib
     _plain_station_keys,
     _pp_from_tail,
     _pp_word,
-    _profile_gate,
     _raise_cover_result,
     _ready_possible,
     _refusal,
@@ -150,7 +148,6 @@ from core.cover_letter_wording import (  # noqa: F401  (ausgelagert, Namen bleib
     _review_of,
     _role_phrase,
     _score_station,
-    _section_confirmed,
     _sentences,
     _sequence_in,
     _skill_block,
@@ -164,7 +161,6 @@ from core.cover_letter_wording import (  # noqa: F401  (ausgelagert, Namen bleib
     _title_part_tokens,
     _verb_frame,
     _word_forms,
-    available_cover_references,
     collapse_phrase,
     logger,
     normalize_cover_text,
@@ -182,11 +178,16 @@ from core.cover_letter_ad import (  # noqa: F401  (ausgelagert, Namen bleiben hi
     _alias_id,
     _claim_keys,
     _clean_job_description,
+    _company_in_folded,
+    _company_in_text,
     _compiled_station,
     _greeting_from_ad,
     _job_blob,
     _job_surface,
+    _key_bounded,
     _keys_for_token,
+    _label_bounded,
+    _label_in_text,
     _make_ready_token,
     _mention_for,
     _mentioned,
@@ -255,6 +256,33 @@ def pick_relevant_experience(
     if _experience_relevance(best, blob, ad_keys) > 0:
         return best
     return experiences[0]
+
+
+def _section_confirmed(config: AppConfig, name: str) -> bool:
+    """Confirmed profile section.
+
+    Mirrors ``core.match_contract.section_confirmed`` when that module is
+    present (debt-gate branch). Without an extract review, profile facts are
+    the user's own data.
+    """
+    review = _review_of(config)
+    try:
+        from core.match_contract import section_confirmed
+    except ImportError:
+        section_confirmed = None  # type: ignore[assignment]
+    if section_confirmed is not None:
+        return bool(section_confirmed(review, name))
+    if review is None:
+        return True
+    if bool(getattr(review, "confirmed", False)):
+        return True
+    if name in (getattr(review, "confirmed_fields", None) or []):
+        return True
+    source = str(getattr(review, "source", "") or "")
+    uncertain = getattr(review, "uncertain_fields", None) or []
+    if source != "cv" and name not in uncertain:
+        return True
+    return False
 
 
 def _ad_mentions(token: str, blob: str) -> bool:
@@ -333,6 +361,15 @@ def _unify_requirements(facts: list[_CoverFact]) -> list[_CoverFact]:
             continue
         unified.append(replace(fact, requirements=roots))
     return unified
+
+
+def _profile_gate(config: AppConfig) -> tuple[bool, bool, bool, bool]:
+    return (
+        _debt_blocks(config),
+        _section_confirmed(config, "work_experience"),
+        _section_confirmed(config, "skills"),
+        _section_confirmed(config, "software"),
+    )
 
 
 def _cover_bundle(
@@ -513,53 +550,43 @@ def _build_cover_facts(
     )
 
 
-def _label_in_text(label: str, text: str) -> bool:
-    if not label or not text or not str(text).strip():
+def _assign_cover_facts(facts: list[_CoverFact]) -> list[tuple[_CoverFact, str]]:
+    """Maximum matching of distinct facts to distinct ad requirements."""
+    if not facts:
+        return []
+    owner: dict[str, int] = {}
+
+    def visit(index: int, seen: set[str]) -> bool:
+        for req in sorted(facts[index].requirements):
+            if req in seen:
+                continue
+            seen.add(req)
+            current = owner.get(req)
+            if current is None or visit(current, seen):
+                owner[req] = index
+                return True
         return False
-    if phrase_in_text(text, label):
-        return True
-    blob = _norm(text)
-    return _mention_for(label).hits(blob, collapse_phrase(text))
 
-
-def _key_bounded(key: str, folded: str) -> bool:
-    """Whole-word match of an already collapsed key. No ``re.compile``."""
-    if not key or not folded:
-        return False
-    if key in folded and _bounded_phrase(key, folded):
-        return True
-    if " " in key:
-        return False
-    for ending in _INFLECTION_TAILS:
-        variant = key + ending
-        if variant in folded and _bounded_phrase(variant, folded):
-            return True
-    return False
-
-
-def _label_bounded(label: str, folded: str) -> bool:
-    """Whole-word label match, including one German ending on a single word.
-
-    No ``re.compile``. The pattern cache stays untouched on the letter check.
-    """
-    return _key_bounded(collapse_phrase(label), folded)
-
-
-def _company_in_folded(needles: tuple[str, ...], folded: str) -> bool:
-    return any(needle in folded and _bounded_phrase(needle, folded) for needle in needles)
-
-
-def _company_in_text(company: str, text: str) -> bool:
-    """Company match with the same word rules as a label.
-
-    A shortened leading name counts: ``Nordmole`` still matches
-    ``Nordmole Musterlogistik GmbH``.
-    """
-    if not company:
-        return True
-    if not text or not str(text).strip():
-        return False
-    return _company_in_folded(_company_needles(company), collapse_phrase(text))
+    order = sorted(
+        range(len(facts)),
+        key=lambda index: (
+            -facts[index].score,
+            0 if facts[index].kind == "station" else 1,
+            index,
+        ),
+    )
+    for index in order:
+        visit(index, set())
+    pairs = [(facts[index], req) for req, index in owner.items()]
+    pairs.sort(
+        key=lambda item: (
+            item[0].kind != "station",
+            -item[0].score,
+            item[0].fact_id,
+            item[1],
+        )
+    )
+    return pairs
 
 
 def _fact_in_text(fact: _CoverFact, text: str) -> bool:
@@ -580,6 +607,11 @@ def _label_in_folded(label: str, blob: str, folded: str) -> bool:
     if phrase_pattern(label).search(folded) is not None:
         return True
     return _mention_for(label).hits(blob, folded)
+
+
+def available_cover_references(facts: list[_CoverFact]) -> tuple[str, ...]:
+    """Profile labels that hit the ad. Built from the facts, not from empty text."""
+    return tuple(fact.label for fact, _root in _assign_cover_facts(facts))
 
 
 def _labels_in_sentence(sentence: str, labels: list[str]) -> list[str]:

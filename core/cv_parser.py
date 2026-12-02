@@ -12,9 +12,8 @@ from typing import Any
 
 from core.config import (
     CertificateEntry,
+    EducationEntry,
     LanguageEntry,
-    QualificationsConfig,
-    parse_qualifications,
 )
 from core.cv_sections import (
     is_document_title as _is_document_title,
@@ -96,7 +95,6 @@ from core.cv_parser_sections import (  # noqa: F401  (ausgelagert, Namen bleiben
     _one_digit,
     _order_license_codes,
     _parse_certificates,
-    _parse_education,
     _parse_experience,
     _parse_personal_header,
     _single_char_fragment,
@@ -105,9 +103,7 @@ from core.cv_parser_sections import (  # noqa: F401  (ausgelagert, Namen bleiben
     _split_kenntnisse_list_items,
     _split_language_chunks,
     _split_licence_text,
-    _strip_software_proficiency,
     field_confidence,
-    is_known_language_name,
     leading_driving_class,
     licence_class_tokens,
     logger,
@@ -115,11 +111,186 @@ from core.cv_parser_sections import (  # noqa: F401  (ausgelagert, Namen bleiben
 )
 from core.cv_parser_qualifications import (  # noqa: F401  (ausgelagert, Namen bleiben hier erreichbar)
     _normalize_lang_level,
-    _parse_one_language,
-    classify_non_language_token,
     driving_classes_for_display,
+    parsed_to_qualifications,
     read_driving_classes,
 )
+
+
+def is_known_language_name(name: str) -> bool:
+    """True only for real language names — not skills, tools, or certificates."""
+    raw = (name or "").strip()
+    if not raw:
+        return False
+    # Strip trailing CEFR / native markers for the name check.
+    raw = re.sub(
+        r"\s*(?:[–\-—|:]\s*)?(?:"
+        r"[ABC][12]|Muttersprache|Muttersprachler(?:in)?|"
+        r"native(?:\s+speaker)?|mother\s+tongue|maternal\s+language|"
+        r"langue\s+maternelle|langue\s+natale|moedertaal|"
+        r"l[ií]ngua\s+materna|mammesprooch|ojczysty|modersm[aå]l|"
+        r"materni\s+jezik|materinski\s+jezik|"
+        r"rodil[yý]\s+mluv[cč][ií]"
+        r")\s*$",
+        "",
+        raw,
+        flags=re.I,
+    ).strip(" -–—|():")
+    low = raw.lower()
+    if low in _KNOWN_LANGUAGES:
+        return True
+    # Multi-word: "American Sign Language", "British English"
+    tokens = re.split(r"[\s/]+", low)
+    if any(tok in _KNOWN_LANGUAGES for tok in tokens):
+        return True
+    return False
+
+
+def _strip_software_proficiency(name: str) -> str:
+    """Remove trailing proficiency markers from a software entry name."""
+    cleaned = (name or "").strip()
+    if not cleaned:
+        return cleaned
+    cleaned = _SOFTWARE_PROFICIENCY.sub("", cleaned).strip(" -–—:")
+    return cleaned or name.strip()
+
+
+def classify_non_language_token(value: str) -> str:
+    """Route a non-language token to software | skill | certificate | uncertain."""
+    text = (value or "").strip()
+    if not text:
+        return "uncertain"
+    # Tool + proficiency ("SAP MM - Grundlagen") under a mixed block → software.
+    stripped = _strip_software_proficiency(text)
+    if stripped != text and (len(stripped) >= 2):
+        if _looks_like_software(stripped) or _known_software_token_match(stripped.lower()) or (
+            # Unknown tools under proficiency syntax still look like software,
+            # not certificates — never default proficiency lines to certs.
+            not _looks_like_soft_skill(stripped)
+            and not re.search(r"(?i)\b(zertifikat|certificate|weiterbildung|schulung)\b", stripped)
+        ):
+            return "software"
+    # CamelCase / PascalCase product names (RStudio, PostgreSQL, NetSuite).
+    if re.search(r"[a-z][A-Z]", text) or re.search(r"[A-Z]{2,}[a-z]", text):
+        if not _looks_like_soft_skill(text):
+            return "software"
+    if _looks_like_software(text):
+        return "software"
+    low = text.lower()
+    # Continuing education / compliance / methodology → certificates
+    # (checked before soft-skill compounds so "Lean Management" is Weiterbildung).
+    if any(
+        hint in low
+        for hint in (
+            "lean",
+            "six sigma",
+            "datenschutz",
+            "dsgvo",
+            "gdpr",
+            "zertifikat",
+            "certificate",
+            "weiterbildung",
+            "schulung",
+            "seminar",
+            "ihk",
+            "iso ",
+            "first aid",
+            "ersthelfer",
+            "staplerschein",
+            "beschwerdemanagement",
+            "arbeitssicherheit",
+        )
+    ):
+        return "certificate"
+    if _looks_like_soft_skill(text):
+        return "skill"
+    # Bare product tokens (CRM, SAP, …). Multi-word competencies that merely
+    # mention a product category stay skills ("CRM administration").
+    if _known_software_token_match(low) or re.search(r"\b(bi|erp|crm|sap|datev)\b", low):
+        if " " in low and re.search(
+            r"\b(administration|management|support|analysis|mapping|communication|"
+            r"success|reporting|fulfililment|fulfillment)\b",
+            low,
+        ):
+            return "skill"
+        return "software"
+    # Competency-like single phrases (no year, no cert keyword) → skill, not cert.
+    if 3 <= len(text) <= 60 and (
+        " " not in text or (text.count(" ") <= 2 and not re.search(r"\d{4}", text))
+    ):
+        if not re.search(r"(?i)\b(zertifikat|certificate|certification)\b", text):
+            # Prefer skill for compound fachkompetenz-style tokens.
+            if _soft_skill_hint_match(low) or _SOFT_SKILL_COMPOUND.search(low):
+                return "skill"
+            # Plain lowercase/title single tokens under a skills section are skills;
+            # mixed alphanumeric product codes stay uncertain/software.
+            if re.fullmatch(r"[A-Za-zÄÖÜäöüß][A-Za-zÄÖÜäöüß\-/]{2,}", text):
+                if text[0].isupper() and text[1:].islower():
+                    return "skill"
+    # Do NOT default unknown tokens to certificates — that caused mass FPs
+    # when software/skills leaked into a languages section.
+    return "uncertain"
+
+
+def _parse_one_language(chunk: str) -> LanguageEntry | None:
+    line = chunk.strip().strip("•-–—*· ")
+    if not line or _is_heading_value(line):
+        return None
+    # Bare CEFR token without a language name — never invent "C"/"B"/"A".
+    if re.fullmatch(r"[ABC][12]", line, re.I):
+        return None
+
+    m = re.match(
+        r"^(?P<lang>[^\W\d_](?:[^\W\d_]|[\-/'])*)\s*"
+        r"(?:[–\-—|:]\s*)?(?P<body>.+)?$",
+        line,
+        re.I | re.UNICODE,
+    )
+    if m:
+        lang = m.group("lang").strip(" :")
+        body = (m.group("body") or "").strip()
+        # "C1" splits as lang=C body=1 — reject single-letter fake languages.
+        if re.fullmatch(r"[ABC]", lang, re.I) and re.fullmatch(r"[12]", body or ""):
+            return None
+        # Multi-word non-languages ("Lean Management", "Power BI") must not
+        # collapse to the first token ("Lean", "Power").
+        if body and not re.fullmatch(
+            r"(?:[ABC][12]|Muttersprache|Muttersprachler(?:in)?|native(?:\s+speaker)?|"
+            r"mother\s+tongue|maternal\s+language|"
+            r"langue\s+maternelle|langue\s+natale|moedertaal|"
+            r"l[ií]ngua\s+materna|mammesprooch|ojczysty|modersm[aå]l|"
+            r"materni\s+jezik|materinski\s+jezik|"
+            r"rodil[yý]\s+mluv[cč][ií]|"
+            r"fließend|fliesend|gut|grundkenntnisse|verhandlungssicher).*$",
+            body,
+            re.I,
+        ):
+            # Likely "Name Level" only when body is a level phrase; otherwise
+            # treat the whole line as a candidate below.
+            if not is_known_language_name(lang):
+                return None
+        if lang and not _is_heading_value(lang):
+            if not is_known_language_name(lang):
+                return None
+            level = _normalize_lang_level(body, full_line=line)
+            if level or body:
+                return LanguageEntry(language=lang, level=level)
+            # Bare language name on its own line (level may follow/precede).
+            if re.fullmatch(r"[^\W\d_](?:[^\W\d_]|[\-/']){1,}", lang, re.UNICODE):
+                return LanguageEntry(language=lang, level="")
+    level_m = _LEVEL.search(line)
+    if level_m:
+        lang = line[: level_m.start()].strip(" -–—|():")
+        if lang and not _is_heading_value(lang) and is_known_language_name(lang):
+            return LanguageEntry(
+                language=lang,
+                level=_normalize_lang_level(level_m.group(1), full_line=line),
+            )
+    # Whole-line known language without separators.
+    if is_known_language_name(line) and not _LEVEL.search(line):
+        # Prefer canonical first token capitalization from the line itself.
+        return LanguageEntry(language=line.strip(), level="")
+    return None
 
 
 def _parse_languages(body: str) -> list[LanguageEntry]:
@@ -367,6 +538,149 @@ def _parse_driving(body: str, *, section_context: bool = False) -> list[str]:
                 continue
         found.extend(codes)
     return list(dict.fromkeys(found))
+
+
+def _parse_education(body: str) -> tuple[list[EducationEntry], list[CertificateEntry]]:
+    lines = [ln.rstrip() for ln in body.splitlines()]
+    entries: list[EducationEntry] = []
+    leftover_certs: list[CertificateEntry] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i].strip()
+        if not line or line.startswith(("•", "-", "–")):
+            i += 1
+            continue
+        if line.lower().startswith("abschluss"):
+            i += 1
+            continue
+        if _is_heading(line):
+            i += 1
+            continue
+        if _is_career_break_line(line):
+            i += 1
+            continue
+
+        # Date-first layouts: "2013 - 2016 BA Business ..., University"
+        pm = _PERIOD.search(line)
+        if pm and (pm.start() < 3 or line.lower().startswith("seit")):
+            rest = line[pm.end() :].strip(" |–—-")
+            start = pm.group("start").replace("Seit ", "").replace("seit ", "").strip()
+            end = pm.group("end").strip()
+            qualification = rest
+            institution = ""
+            location = ""
+            # Entire date line is a career break (e.g. "03/2021 - 11/2022 Elternzeit")
+            if _is_career_break_line(line) or (qualification and _is_career_break_line(qualification)):
+                i += 1
+                continue
+            j = i + 1
+            # Continuation lines for institution / qualification on the next line
+            # (common layout: "2008 - 2011" then "Hauptschulabschluss | Schule").
+            while j < len(lines):
+                nxt = lines[j].strip()
+                if not nxt:
+                    j += 1
+                    continue
+                if _is_career_break_line(nxt):
+                    break
+                if _PERIOD.search(nxt) or _is_heading(nxt) or _looks_like_certificate_line(nxt):
+                    break
+                # A second degree line ends this entry — but the first QUAL line
+                # fills an empty qualification from a date-only row.
+                if qualification and _QUAL_START.match(nxt):
+                    break
+                if not qualification:
+                    qualification = nxt
+                elif not institution:
+                    institution = nxt
+                else:
+                    institution = f"{institution} {nxt}".strip()
+                j += 1
+            if qualification and _is_career_break_line(qualification):
+                i = max(j, i + 1)
+                continue
+            if institution and _is_career_break_line(institution):
+                institution = ""
+            if qualification and "|" in qualification:
+                left, right = [p.strip() for p in qualification.split("|", 1)]
+                qualification, institution = left, right or institution
+            if qualification and "," in qualification and not institution:
+                # "BA Business Management, University of the West of England"
+                left, right = qualification.split(",", 1)
+                if _DEGREE_HINT.search(left) or len(left.split()) <= 8:
+                    qualification, institution = left.strip(), right.strip()
+            if qualification:
+                # Pipe leftovers: "Kaufmann ... (IHK) | Nordwest ... | Note 2,1"
+                chunks = [c.strip() for c in qualification.split("|") if c.strip()]
+                if len(chunks) >= 2 and not institution:
+                    qualification = chunks[0]
+                    institution = " / ".join(chunks[1:])
+                    note_m = re.search(r"Note\s+[\d,]+", institution, re.I)
+                    if note_m:
+                        institution = institution[: note_m.start()].strip(" |/")
+                entries.append(
+                    EducationEntry(
+                        qualification=qualification,
+                        institution=institution,
+                        location=location,
+                        start_date=start,
+                        end_date=end,
+                        completion_date=end if re.search(r"\d", end) else "",
+                    )
+                )
+            i = max(j, i + 1)
+            continue
+
+        # Single-year certificate-like lines inside education & training
+        if _looks_like_certificate_line(line):
+            name = re.sub(r"^(?:19|20)\d{2}\s+", "", line).strip()
+            if name:
+                leftover_certs.append(CertificateEntry(name=name))
+            i += 1
+            continue
+
+        if not _QUAL_START.match(line):
+            i += 1
+            continue
+        qualification = line
+        completion = ""
+        institution_parts: list[str] = []
+        locations: list[str] = []
+        j = i + 1
+        while j < len(lines):
+            nxt = lines[j].strip()
+            if not nxt:
+                j += 1
+                continue
+            if _is_heading(nxt) or _QUAL_START.match(nxt) or _PERIOD.search(nxt):
+                break
+            am = _ABSCHLUSS.search(nxt)
+            if am:
+                completion = am.group("date")
+                j += 1
+                continue
+            if nxt.startswith(("•", "-", "–")):
+                j += 1
+                continue
+            if "," in nxt:
+                left, right = nxt.rsplit(",", 1)
+                institution_parts.append(left.strip())
+                if right.strip():
+                    locations.append(right.strip())
+            else:
+                institution_parts.append(nxt)
+            j += 1
+        entries.append(
+            EducationEntry(
+                qualification=qualification,
+                institution=" / ".join(institution_parts) if institution_parts else "",
+                location=", ".join(dict.fromkeys(locations)),
+                completion_date=completion,
+                end_date=completion,
+            )
+        )
+        i = max(j, i + 1)
+    return [e for e in entries if e.qualification], leftover_certs
 
 
 def _parse_skills(body: str) -> list[str]:
@@ -1093,43 +1407,6 @@ def parse_cv_text(text: str) -> dict[str, Any]:
         "confidence": confidence,
     }
     return result
-
-
-def parsed_to_qualifications(parsed: dict[str, Any]) -> QualificationsConfig:
-
-    def _as_sourced(items: Any) -> list[dict[str, str]]:
-        out = []
-        for s in _as_sequence(items):
-            if isinstance(s, dict):
-                val = str(s.get("value") or s.get("name") or s.get("text") or "").strip()
-                if val:
-                    out.append({"value": val, "source": "cv"})
-            elif str(s).strip():
-                out.append({"value": str(s).strip(), "source": "cv"})
-        return out
-
-    return parse_qualifications(
-        {
-            "skills": _as_sourced(parsed.get("skills") or []),
-            "software": _as_sourced(parsed.get("software") or []),
-            # New imports persist this normalised list. A lone ``E`` after a
-            # class with an E variant is stored together with that base class
-            # (``[B, E]`` → ``B, BE``). This step does not undo an upstream
-            # split of ``Klassen B und BE`` into ``[B, E]``; that stays with
-            # the Data Engine. Unrecognised phrases such as ``Klasse 3`` and
-            # ``CE 95`` are stored verbatim when they still reach this step.
-            "driving_license": [
-                {"value": code, "source": "cv"}
-                for code in driving_classes_for_display(
-                    _as_sequence(parsed.get("driving_license") or [])
-                )
-            ],
-            "languages": _as_sequence(parsed.get("languages") or []),
-            "education": parsed.get("education") or [],
-            "work_experience": parsed.get("work_experience") or [],
-            "certificates": parsed.get("certificates") or [],
-        }
-    )
 
 
 def import_cv(

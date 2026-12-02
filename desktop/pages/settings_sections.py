@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from PySide6.QtWidgets import QDialog, QFileDialog
+from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox
 from desktop.design_system.polish import apply_button_icon
 from desktop.i18n import escape_mnemonic, tr
 from desktop.widgets.about_dialog import AboutDialog
@@ -402,6 +402,49 @@ class _SettingsSectionsMixin:
         from desktop.widgets.cover_templates_dialog import CoverTemplatesDialog
 
         CoverTemplatesDialog(self.config_service, self).exec()
+
+    def _export_settings_file(self) -> None:
+        from datetime import date
+
+        from core.settings_transfer import export_all
+        from desktop import __version__
+
+        path, _ = QFileDialog.getSaveFileName(self, tr("settings.transfer_export"),
+                                              f"Karrierekrake_Einstellungen_{date.today().isoformat()}.json", "JSON (*.json)")
+        if not path:
+            return
+        try:
+            export_all(self.config_service.load(), path, app_version=__version__)
+        except OSError:
+            QMessageBox.warning(self, tr("nav.settings"), tr("apps.export_failed"))
+            return
+        QMessageBox.information(self, tr("nav.settings"), tr("settings.transfer_exported", path=path))
+
+    def _import_settings_file(self) -> None:
+        from core.settings_transfer import SettingsImportError, import_all
+        from desktop.widgets.confirm_dialog import confirm_action
+
+        path, _ = QFileDialog.getOpenFileName(self, tr("settings.transfer_import"), "", "JSON (*.json)")
+        if not path:
+            return
+        if not confirm_action(self, tr("settings.transfer_import"), tr("settings.transfer_confirm"),
+                              confirm_text=tr("settings.transfer_import_go")):
+            return
+        try:
+            cfg, applied, skipped, _profile = import_all(self.config_service.load(), path)
+        except (OSError, ValueError, SettingsImportError):
+            QMessageBox.warning(self, tr("nav.settings"), tr("settings.transfer_invalid"))
+            return
+        errors = self.config_service.validate(cfg)
+        if errors:
+            QMessageBox.warning(self, tr("nav.settings"), "\n".join(errors))
+            return
+        self.config_service.save(cfg)
+        self.load_from_config()
+        self.appearance_changed.emit()
+        self.settings_saved.emit()
+        QMessageBox.information(self, tr("nav.settings"),
+                                tr("settings.transfer_imported", applied=str(len(applied)), skipped=str(len(skipped))))
 
     def _create_local_backup(self):
         """Explicit user-selected folder and archive; never uploads data."""

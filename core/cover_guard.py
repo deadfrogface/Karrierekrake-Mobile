@@ -53,9 +53,9 @@ from core.cover_guard_patterns import (  # noqa: F401  (ausgelagert, Namen bleib
     _VEHICLE_LICENCE_CLASSES,
     _WORD_AFTER_PERIOD,
     _WORD_BEFORE_PERIOD,
-    _language_key,
     _languages_in,
     _level_class,
+    _norm_salutation,
     _profile_language_alias,
     _vehicle_licence_claims,
 )
@@ -76,8 +76,12 @@ def _compound_language_key(word: str) -> str:
     return _language_key(word)
 
 
-def _norm_salutation(line: str) -> str:
-    return re.sub(r"\s+", " ", (line or "").casefold()).strip().rstrip(",;:!. ")
+def _language_key(name: str) -> str:
+    folded = clean_text(name or "").casefold().strip()
+    for key, aliases in _LANGUAGE_ALIASES.items():
+        if folded in aliases:
+            return key
+    return folded
 
 
 _SALUTATION_LINE = re.compile(

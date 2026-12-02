@@ -6,7 +6,7 @@ from core.config import AppConfig, ExperienceEntry
 from core.matcher import _is_glue_token, _meaningful_words, _norm, _token_in_text
 from core.models import Job
 from core.text_normalize import clean_text
-from core.cover_letter_wording import _AD_CONTACT_RE, _CONTACT_HINT, _CONTACT_MARK, _CONTENT_TOKEN, _COVER_ALIAS_GROUPS, _HTML_TAG, _KONTAKT_NAME, _MENTION_CACHE, _MUST_RE, _MUST_STOP, _MUST_TERM, _Mention, _PHRASE_BREAK, _READY_CACHE, _ReadyToken, _STATION_CACHE, _SURFACE_WORD, _StationCompiled, _TITLE_PART, _absorb_ready_form, _ad_forms, _boundary_pattern, _canonical_requirement, _gender_canonical, _greeting_line, _is_generic_role_word, _mention_spans, _merged_spans, _ready_possible, _sentences, _sequence_in, _station_key, _surname_and_titles, _task_phrase, _title_part_tokens, collapse_phrase, phrase_pattern
+from core.cover_letter_wording import _AD_CONTACT_RE, _CONTACT_HINT, _CONTACT_MARK, _CONTENT_TOKEN, _COVER_ALIAS_GROUPS, _HTML_TAG, _INFLECTION_TAILS, _KONTAKT_NAME, _MENTION_CACHE, _MUST_RE, _MUST_STOP, _MUST_TERM, _Mention, _PHRASE_BREAK, _READY_CACHE, _ReadyToken, _STATION_CACHE, _SURFACE_WORD, _StationCompiled, _TITLE_PART, _absorb_ready_form, _ad_forms, _boundary_pattern, _bounded_phrase, _canonical_requirement, _company_needles, _gender_canonical, _greeting_line, _is_generic_role_word, _mention_spans, _merged_spans, _ready_possible, _sentences, _sequence_in, _station_key, _surname_and_titles, _task_phrase, _title_part_tokens, collapse_phrase, phrase_in_text, phrase_pattern
 
 
 def _clean_job_description(raw: str) -> str:
@@ -450,3 +450,52 @@ def _missing_required(surface: str, covered: frozenset[str]) -> tuple[str, ...]:
                 seen.add(folded)
                 found.append(term)
     return tuple(found)
+
+
+def _label_in_text(label: str, text: str) -> bool:
+    if not label or not text or not str(text).strip():
+        return False
+    if phrase_in_text(text, label):
+        return True
+    blob = _norm(text)
+    return _mention_for(label).hits(blob, collapse_phrase(text))
+
+
+def _key_bounded(key: str, folded: str) -> bool:
+    """Whole-word match of an already collapsed key. No ``re.compile``."""
+    if not key or not folded:
+        return False
+    if key in folded and _bounded_phrase(key, folded):
+        return True
+    if " " in key:
+        return False
+    for ending in _INFLECTION_TAILS:
+        variant = key + ending
+        if variant in folded and _bounded_phrase(variant, folded):
+            return True
+    return False
+
+
+def _label_bounded(label: str, folded: str) -> bool:
+    """Whole-word label match, including one German ending on a single word.
+
+    No ``re.compile``. The pattern cache stays untouched on the letter check.
+    """
+    return _key_bounded(collapse_phrase(label), folded)
+
+
+def _company_in_folded(needles: tuple[str, ...], folded: str) -> bool:
+    return any(needle in folded and _bounded_phrase(needle, folded) for needle in needles)
+
+
+def _company_in_text(company: str, text: str) -> bool:
+    """Company match with the same word rules as a label.
+
+    A shortened leading name counts: ``Nordmole`` still matches
+    ``Nordmole Musterlogistik GmbH``.
+    """
+    if not company:
+        return True
+    if not text or not str(text).strip():
+        return False
+    return _company_in_folded(_company_needles(company), collapse_phrase(text))

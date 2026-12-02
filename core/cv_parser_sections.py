@@ -3,15 +3,13 @@
 from __future__ import annotations
 import re
 from typing import Any
-from core.config import ExperienceEntry
+from core.config import CertificateEntry, ExperienceEntry
 from core.cv_sections import is_document_title as _is_document_title, is_heading as _is_heading, is_heading_value as _is_heading_value, normalize_bullet as _normalize_bullet
 from core.cv_parser_patterns import (  # noqa: F401  (ausgelagert, Namen bleiben hier erreichbar)
     LicenceReading,
     MISSING_IN_DOCUMENT,
     _ABSCHLUSS,
     _AMBIGUOUS_LICENCE_CEFR,
-    _BARE_PROFICIENCY,
-    _CAREER_BREAK,
     _DATE,
     _DATE_ONLY_LINE,
     _DEGREE_HINT,
@@ -28,37 +26,173 @@ from core.cv_parser_patterns import (  # noqa: F401  (ausgelagert, Namen bleiben
     _LICENSE_E_VARIANT,
     _MONTH,
     _PERIOD,
-    _QUAL_START,
     _RECOGNISED_LICENCE_CLASSES,
     _SINCE,
     _SINCE_INLINE,
-    _SOFTWARE_PROFICIENCY,
     _classes_spelled_after_licence_words,
     _evidence_using_licence_words,
     _flat_licence_tokens,
-    _inline_licence_mentions,
-    _is_career_break_line,
     _iter_licence_classes,
-    _join_software_wrap_lines,
     _licence_class_tail_rejects,
     _license_chunks,
-    _looks_like_certificate_line,
-    _looks_like_non_software_dump,
     _one_digit,
     _order_license_codes,
-    _parse_certificates,
-    _parse_education,
     _single_char_fragment,
     _split_language_chunks,
     _split_licence_text,
-    _strip_software_proficiency,
     field_confidence,
-    is_known_language_name,
     leading_driving_class,
     licence_class_tokens,
     logger,
     normalize_driving_license,
 )
+
+
+_SOFTWARE_PROFICIENCY = re.compile(
+    r"(?i)\s*[-–—:]\s*(?:"
+    r"grundlagen|grundkenntnisse|basis|täglich|taeglich|daily|"
+    r"sehr\s+gute\s+kenntnisse|gute\s+kenntnisse|solide\s+kenntnisse|"
+    r"sehr\s+sicher|sehr\s+gut|gut|sicher|"
+    r"fortgeschritten|experte|expert|"
+    r"beginner|intermediate|advanced|basic|proficient|"
+    r"kenntnisse"
+    r")\s*$"
+)
+
+
+_BARE_PROFICIENCY = re.compile(
+    r"(?i)^(grundlagen|grundkenntnisse|basis|täglich|taeglich|daily|fortgeschritten|sehr\s+sicher|"
+    r"sehr\s+gut|gut|sicher|beginner|intermediate|advanced|basic|proficient|"
+    r"gute\s+kenntnisse|sehr\s+gute\s+kenntnisse|solide\s+kenntnisse)$"
+)
+
+
+def _looks_like_non_software_dump(line: str) -> bool:
+    """Reject employment/education/heading/date dumps that leaked into software."""
+    text = (line or "").strip()
+    if not text:
+        return True
+    if _BARE_PROFICIENCY.match(text):
+        return True
+    if _is_heading_value(text) or _is_heading(text):
+        return True
+    if re.match(
+        r"(?i)^(zertifikat|zertifikate|certificates?|führerschein|fuehrerschein|"
+        r"fahrerlaubnis|driving\s+licen)",
+        text,
+    ):
+        return True
+    # Date ranges / employment timeline fragments.
+    if re.search(r"(?i)\b(0?[1-9]|1[0-2])/\d{4}\b", text):
+        return True
+    if re.search(r"(?i)^\d{4}\s*[-–—]\s*(?:\d{4}|heute|present|aktuell)\b", text):
+        return True
+    # Bullet skill lists glued with middots are skills, not tools.
+    if "•" in text or text.count("·") >= 2:
+        return True
+    return False
+
+
+def _join_software_wrap_lines(lines: list[str]) -> list[str]:
+    """Join ``Microsoft Dynamics 365 -`` + ``fortgeschritten`` into one entry."""
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line.rstrip().endswith(("-", "–", "—", ":")) and i + 1 < len(lines):
+            nxt = lines[i + 1].strip()
+            if nxt and _BARE_PROFICIENCY.match(nxt):
+                out.append(f"{line.rstrip().rstrip('-–—:').strip()} - {nxt}")
+                i += 2
+                continue
+        # "Software: … Microsoft" / next line "365, ProTool, …"
+        if out and re.fullmatch(
+            r"(?i)microsoft(?:\s+office)?|ms\s*office|adobe|google",
+            out[-1].strip().rstrip(",;"),
+        ):
+            nxt = line.strip()
+            if re.match(r"^\d{2,4}\b", nxt):
+                prev = out.pop().rstrip(",;")
+                line = f"{prev} {nxt}"
+        out.append(line)
+        i += 1
+    return out
+
+
+def _parse_certificates(body: str) -> list[CertificateEntry]:
+    result: list[CertificateEntry] = []
+    for raw in body.splitlines():
+        line = _normalize_bullet(raw)
+        if not line or _is_heading_value(line):
+            continue
+        # Strip trailing years: "IHK Beschwerdemanagement, 2024"
+        line = re.sub(r",?\s*\b(?:19|20)\d{2}\b\s*$", "", line).strip(" ,;")
+        parts = re.split(r"\s*;\s*", line) if ";" in line else [line]
+        for part in parts:
+            part = part.strip()
+            if part and not _is_heading_value(part):
+                result.append(CertificateEntry(name=part))
+    return result
+
+
+def _inline_licence_mentions(text: str) -> list[str]:
+    """Only extract licences from explicit licence phrases — never bare CEFR tokens."""
+    found: list[str] = []
+    # Same-line only: "Fahrerlaubnis\\nTürkisch" must NOT capture T from the
+    # language name (composite Sprachen & Fahrerlaubnis headings).
+    patterns = (
+        r"(?:Führerschein|Fuehrerschein|Führerscheinklasse(?:n)?|"
+        r"Fahrerlaubnis|Fahrerlaubnisklasse(?:n)?|"
+        r"Driving\s+Licen[cs]e|Licen[cs]e\s+Class(?:es)?|"
+        r"Driving\s+Permits?|"
+        r"Rijbewijs|Permis\s+de\s+conduire|Permis\s+de\s+conducir)"
+        r"[^\S\n]*[:\-]?[^\S\n]*"
+        r"(?:Klassen?[^\S\n]+)?"
+        r"([A-Z0-9]{1,3}(?:[^\S\n]*(?:und|,|/|&)[^\S\n]*[A-Z0-9]{1,3})*)",
+        r"Category[^\S\n]+([A-Z0-9]{1,3})",
+    )
+    for pat in patterns:
+        for m in re.finditer(pat, text, re.I):
+            found.extend(normalize_driving_license(m.group(1)))
+    return list(dict.fromkeys(found))
+
+
+_QUAL_START = re.compile(
+    r"^(Berufsausbildung|Ausbildung\s+zum|Ausbildung\s+zur|"
+    r"Kaufmann|Kauffrau|Mittlere Reife|Fachhochschulreife|Abitur|Bachelor|Master|"
+    r"Studium|Fachabitur|Realschulabschluss|Hauptschulabschluss|Promotion|"
+    r"B\.?\s*A\.?|B\.?\s*Sc\.?|BCom|M\.?\s*A\.?|M\.?\s*Sc\.?|MBA|A\s*Levels?)",
+    re.IGNORECASE,
+)
+
+
+def _looks_like_certificate_line(line: str) -> bool:
+    """Single-year training/cert line without a degree-range."""
+    if _PERIOD.search(line):
+        return False
+    # Year-dash open ranges that are education rows (pipe-separated) are not certs.
+    if re.match(r"^(?:19|20)\d{2}\s*[–\-—]\s*.+\|", line):
+        return False
+    if _DEGREE_HINT.search(line) and re.search(r"\d{4}\s*[–\-—]\s*\d{4}", line):
+        return False
+    return bool(re.match(r"^(?:19|20)\d{2}\s+\S+", line))
+
+
+_CAREER_BREAK = re.compile(
+    r"(?i)\b("
+    r"elternzeit|erziehungszeit|elternurlaub|mutterschutz|"
+    r"arbeitslosigkeit|arbeitssuchend|sabbatical|pflegezeit|"
+    r"unemployment|parental\s+leave|maternity\s+leave|career\s+break"
+    r")\b"
+)
+
+
+def _is_career_break_line(line: str) -> bool:
+    """True for parental leave / unemployment / sabbatical — not education."""
+    cleaned = _normalize_bullet(line)
+    if not cleaned:
+        return False
+    return bool(_CAREER_BREAK.search(cleaned))
 
 
 def _parse_experience(body: str) -> list[ExperienceEntry]:
