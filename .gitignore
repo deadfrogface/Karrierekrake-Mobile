@@ -296,3 +296,6 @@ packaging/native-app.icns
 .coverage
 .coverage.*
 coverage.json
+
+# Claude Code (persönliche Einstellungen)
+.claude/settings.local.json

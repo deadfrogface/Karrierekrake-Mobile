@@ -1934,7 +1934,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         ),
         "privacy.connect_keyring": (
             "Tokens could not be stored securely (OS keyring). "
-            "Unlock the keyring and connect again."
+            "Allow access to the keyring and connect again."
         ),
         "privacy.connect_revoked": (
             "The saved Google sign-in was revoked or expired. Please connect again."
