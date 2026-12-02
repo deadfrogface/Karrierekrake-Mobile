@@ -1,0 +1,59 @@
+# Karrierekrake as a phone app (Android + iOS) with BeeWare: Briefcase builds it, Toga draws native controls.
+# The Python core (core/, search/, integrations/, guenther/) is the same as on the desktop.
+#   briefcase dev                      # try it on the computer
+#   briefcase create android && briefcase build android && briefcase run android
+#   briefcase create iOS && briefcase build iOS && briefcase run iOS      (needs a Mac with Xcode)
+
+[tool.briefcase]
+project_name = "Karrierekrake"
+bundle = "de.karrierekrake"
+version = "0.1.0"
+license.file = "LICENSE"
+author = "Karrierekrake"
+
+[tool.briefcase.app.karrierekrake_app]
+formal_name = "Karrierekrake"
+description = "Bewerbungsassistent: Jobs finden, geprüfte Anschreiben, Bewerbungen im Blick."
+long_description = """Karrierekrake sucht Jobs bei der Bundesagentur für Arbeit, erklärt die Passung, schreibt
+Anschreiben ohne erfundene Angaben und behält Bewerbungen, Antworten und Fristen im Blick."""
+icon = "assets/brand/icons/icon"
+sources = [
+    "src/karrierekrake_app",
+    "core",
+    "search",
+    "integrations",
+    "guenther",
+]
+test_sources = ["tests_mobile"]
+requires = [
+    "httpx==0.28.1",
+    "requests==2.34.2",
+    "certifi==2026.10.19",
+    "beautifulsoup4==4.15.0",
+    "pyyaml==6.0.3",
+    "python-dotenv==1.2.3",
+    "python-dateutil==2.9.0.post0",
+    "pypdf==6.21.4",
+    "keyring==25.7.0",
+]
+test_requires = ["pytest==9.2.0"]
+
+[tool.briefcase.app.karrierekrake_app.android]
+requires = ["toga-android==0.5.7"]
+base_theme = "Theme.MaterialComponents.Light.DarkActionBar"
+build_gradle_dependencies = [
+    "com.google.android.material:material:1.12.0",
+]
+permission.INTERNET = true
+
+[tool.briefcase.app.karrierekrake_app.iOS]
+requires = ["toga-iOS==0.5.7"]
+
+[tool.briefcase.app.karrierekrake_app.linux]
+requires = ["toga-gtk==0.5.7"]
+
+[tool.briefcase.app.karrierekrake_app.macOS]
+requires = ["toga-cocoa==0.5.7"]
+
+[tool.briefcase.app.karrierekrake_app.windows]
+requires = ["toga-winforms==0.5.7"]

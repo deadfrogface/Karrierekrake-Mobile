@@ -1,0 +1,13 @@
+# Tests der Handy-App mit Togas Test-Backend (CI: .github/workflows/mobile-app.yml). Versionen fest, mind. 2 Wochen alt.
+toga-core==0.5.7
+toga-dummy==0.5.7
+pytest==9.2.0
+keyring==25.7.0
+httpx==0.28.1
+pyyaml==6.0.3
+python-dotenv==1.2.3
+pypdf==6.21.4
+beautifulsoup4==4.15.0
+python-dateutil==2.9.0.post0
+requests==2.34.2
+certifi==2026.10.19
