@@ -6,7 +6,7 @@ from PySide6.QtCore import Qt, QUrl, Signal, QTimer
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QGroupBox, QHBoxLayout, QInputDialog, QLabel,
                                QLineEdit, QMessageBox, QPushButton, QVBoxLayout)
-from core.commercial import sponsors
+from core.commercial import sponsors, trial
 from core.commercial.device_id import device_code
 from core.commercial.license_file import current_license, import_license, import_license_key, license_path
 from core.commercial.release_policy import load_policy, public_url
@@ -81,6 +81,11 @@ class CommercePanel(QGroupBox):
             self.status.setText(f'{mode} · {end}{bound}\n{features}')
         else:
             self.status.setText('Kostenlose lokale Basis aktiv. Keine gültige Premiumlizenz installiert.')
+        trial_state = trial.status()
+        if trial_state.active:
+            # TODO(Text): Hinweis zum Gratis-Test.
+            self.status.setText(self.status.text() + '\n' + f'Gratis-Test: noch {trial_state.left} von '
+                                f'{trial_state.limit} Bewerbungen selbst absenden.')
         self.remove_button.setEnabled(license_path().exists())
         for name, button in self.links.items():
             enabled = bool(policy.get(name))
