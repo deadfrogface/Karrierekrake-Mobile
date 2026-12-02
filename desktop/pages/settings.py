@@ -893,49 +893,6 @@ class SettingsPage(_SettingsSectionsMixin, AccountConnectionsMixin, QWidget):
             QMessageBox.warning(self, tr("privacy.tab"), tr("privacy.action_failed"))
 
 
-    def _export_settings_file(self) -> None:
-        from datetime import date
-
-        from core.settings_transfer import export_all
-        from desktop import __version__
-
-        path, _ = QFileDialog.getSaveFileName(self, tr("settings.transfer_export"),
-                                              f"Karrierekrake_Einstellungen_{date.today().isoformat()}.json", "JSON (*.json)")
-        if not path:
-            return
-        try:
-            export_all(self.config_service.load(), path, app_version=__version__)
-        except OSError:
-            QMessageBox.warning(self, tr("nav.settings"), tr("apps.export_failed"))
-            return
-        QMessageBox.information(self, tr("nav.settings"), tr("settings.transfer_exported", path=path))
-
-    def _import_settings_file(self) -> None:
-        from core.settings_transfer import SettingsImportError, import_all
-
-        path, _ = QFileDialog.getOpenFileName(self, tr("settings.transfer_import"), "", "JSON (*.json)")
-        if not path:
-            return
-        if not confirm_action(self, tr("settings.transfer_import"), tr("settings.transfer_confirm"),
-                              confirm_text=tr("settings.transfer_import_go")):
-            return
-        try:
-            cfg, applied, skipped, _profile = import_all(self.config_service.load(), path)
-        except (OSError, ValueError, SettingsImportError):
-            QMessageBox.warning(self, tr("nav.settings"), tr("settings.transfer_invalid"))
-            return
-        errors = self.config_service.validate(cfg)
-        if errors:
-            QMessageBox.warning(self, tr("nav.settings"), "\n".join(errors))
-            return
-        self.config_service.save(cfg)
-        self.load_from_config()
-        self.appearance_changed.emit()
-        self.settings_saved.emit()
-        QMessageBox.information(self, tr("nav.settings"),
-                                tr("settings.transfer_imported", applied=str(len(applied)), skipped=str(len(skipped))))
-
-
     def _run_backup_operation(self, operation, message):
         if getattr(self, '_backup_busy', False):
             return
@@ -973,7 +930,6 @@ class SettingsPage(_SettingsSectionsMixin, AccountConnectionsMixin, QWidget):
             confirm_text=tr("privacy.export_confirm_btn"),
         ):
             return
-        from PySide6.QtWidgets import QFileDialog
 
         dest = QFileDialog.getExistingDirectory(self, tr("privacy.export"))
         if not dest:
@@ -1060,7 +1016,6 @@ class SettingsPage(_SettingsSectionsMixin, AccountConnectionsMixin, QWidget):
             QMessageBox.warning(self, tr("privacy.tab"), message_for_google_outcome(outcome))
 
     def _import_google_client(self) -> bool:
-        from PySide6.QtWidgets import QFileDialog
         from integrations.google_oauth import load_client_config
         from shutil import copyfile
         selected, _ = QFileDialog.getOpenFileName(

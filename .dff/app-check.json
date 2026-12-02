@@ -1,15 +1,15 @@
 {
   "version": 1,
   "kind": "software",
-  "at": "2026-12-02T10:00:58.732Z",
+  "at": "2026-12-02T15:03:19.834Z",
   "stack": "Python + Android",
-  "score": 92,
+  "score": 96,
   "auto": [
     {
       "id": "tests",
       "label": "Automatische Tests, die in CI laufen (Testanzahl > 0)",
       "state": "ok",
-      "detail": "448 Testdateien, laufen in CI – Anzahl im Log prüfen"
+      "detail": "450 Testdateien, laufen in CI – Anzahl im Log prüfen"
     },
     {
       "id": "secrets",
@@ -80,8 +80,8 @@
     {
       "id": "size",
       "label": "Keine Riesendateien (wartbar für eigene Bugfixes)",
-      "state": "warn",
-      "detail": "desktop/pages/settings.py (59 KB)"
+      "state": "ok",
+      "detail": "alle Code-Dateien unter 60 KB"
     }
   ]
 }

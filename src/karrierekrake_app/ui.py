@@ -117,6 +117,27 @@ class PageStack:
         self.container.add(toga.ScrollContainer(content=self._pages[-1], horizontal=False, style=Pack(flex=1)))
 
 
+def open_url(url: str) -> bool:
+    """Open an https:// or mailto: link in the phone's browser or mail app (Android intent, else webbrowser)."""
+    url = str(url or "")
+    if not url.startswith(("https://", "mailto:")):
+        return False
+    try:
+        from java import jclass  # Chaquopy on Android
+    except ImportError:
+        import webbrowser
+
+        return bool(webbrowser.open(url))
+    try:
+        intent_cls, uri = jclass("android.content.Intent"), jclass("android.net.Uri")
+        intent = intent_cls(intent_cls.ACTION_VIEW, uri.parse(url))
+        intent.addFlags(intent_cls.FLAG_ACTIVITY_NEW_TASK)
+        toga.App.app._impl.native.startActivity(intent)
+        return True
+    except Exception:  # noqa: BLE001 - no app for this link on the phone
+        return False
+
+
 async def in_background(func: Callable, *args):
     """Run slow work (network, AI, files) off the UI thread."""
     return await asyncio.get_running_loop().run_in_executor(None, lambda: func(*args))

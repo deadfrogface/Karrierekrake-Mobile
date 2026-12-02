@@ -6,12 +6,13 @@ import json
 import sqlite3
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Iterator
 from core.models import ApplicationRecord, Job, JobStatus
 from core.deduplicator import company_key as _company_key, title_key as _title_key
-from core.lifecycle import ApplicationCase, CaseEvent, CaseEventType, LifecycleEvent
-from core.database_schema import SCHEMA, _NOT_A_REPLY, _url_identity
+from core.lifecycle import ApplicationCase, CaseEvent, LifecycleEvent
+from core.database_schema import SCHEMA, _url_identity
+from core.database_applications import _NOT_A_REPLY, ad_snapshot_from_job, migrate_application_columns
 
 
 class _DatabaseStoreMixin:
@@ -102,13 +103,7 @@ class _DatabaseStoreMixin:
                     "ALTER TABLE jobs ADD COLUMN distance_error TEXT DEFAULT ''"
                 )
 
-            app_cols = {row[1] for row in conn.execute("PRAGMA table_info(applications)").fetchall()}
-            if app_cols and "archived_at" not in app_cols:
-                conn.execute("ALTER TABLE applications ADD COLUMN archived_at TEXT DEFAULT ''")
-            if app_cols and "starred" not in app_cols:
-                conn.execute("ALTER TABLE applications ADD COLUMN starred INTEGER DEFAULT 0")
-            if app_cols and "ad_snapshot" not in app_cols:
-                conn.execute("ALTER TABLE applications ADD COLUMN ad_snapshot TEXT DEFAULT ''")
+            migrate_application_columns(conn)
 
             # Geocode cache provenance (data_source / version) for DACH invalidation.
             geo_cols = {
@@ -632,60 +627,6 @@ class _DatabaseStoreMixin:
             )
         return result
 
-    def applications_without_ad_page(self, *, limit: int = 5) -> list[tuple[str, str]]:
-        """(application id, ad URL) for applications whose ad page has not been tried yet."""
-        out: list[tuple[str, str]] = []
-        for record in self.list_applications(limit=500):
-            if len(out) >= limit:
-                break
-            snapshot = self.application_ad_snapshot(record.id)
-            url = str(snapshot.get("url") or "")
-            if url.startswith("https://") and not snapshot.get("page_attempted_at"):
-                out.append((record.id, url))
-        return out
-
-    def set_application_result(self, application_id: str, result: str) -> None:
-        with self.connection() as conn:
-            conn.execute("UPDATE applications SET result = ? WHERE id = ?", (result, application_id))
-
-    def set_application_starred(self, application_id: str, starred: bool) -> None:
-        with self.connection() as conn:
-            conn.execute("UPDATE applications SET starred = ? WHERE id = ?", (1 if starred else 0, application_id))
-
-    def archive_inactive_applications(self, older_than_days: int, *, now: datetime | None = None) -> int:
-        """Archive applications with no activity for ``older_than_days`` days. 0 or less turns it off.
-
-        Activity is the application date or the newest event of its case (reply, interview, …).
-        Applications that still wait for the user are left alone. Returns how many were archived.
-        """
-        if older_than_days <= 0:
-            return 0
-        now = now or datetime.now(timezone.utc)
-        cutoff = (now - timedelta(days=older_than_days)).isoformat()
-        skip = ", ".join("?" for _ in self._NEVER_AUTO_ARCHIVE)
-        with self.connection() as conn:
-            cursor = conn.execute(
-                f"""
-                UPDATE applications SET archived_at = ?
-                WHERE COALESCE(archived_at, '') = ''
-                  AND COALESCE(application_date, '') <> '' AND application_date < ?
-                  AND LOWER(COALESCE(status, '')) NOT IN ({skip})
-                  AND NOT EXISTS (
-                      SELECT 1 FROM application_cases c JOIN lifecycle_events e ON e.case_id = c.id
-                      WHERE c.job_id = applications.job_id AND applications.job_id <> ''
-                        AND e.occurred_at >= ?
-                  )
-                  AND NOT EXISTS (
-                      SELECT 1 FROM application_cases c JOIN email_messages m ON m.case_id = c.id
-                      WHERE c.job_id = applications.job_id AND applications.job_id <> ''
-                        AND m.association_status = 'linked'
-                        AND COALESCE(NULLIF(m.received_at, ''), m.created_at) >= ?
-                  )
-                """,
-                (now.isoformat(), cutoff, *self._NEVER_AUTO_ARCHIVE, cutoff, cutoff),
-            )
-            return int(cursor.rowcount or 0)
-
     def get_meta(self, key: str) -> str | None:
         with self.connection() as conn:
             conn.execute(
@@ -701,6 +642,40 @@ class _DatabaseStoreMixin:
                 "SELECT value FROM app_meta WHERE key = ?", (key,)
             ).fetchone()
         return row["value"] if row else None
+
+    def save_application(self, record: ApplicationRecord) -> str:
+        if not record.id:
+            record.id = str(uuid.uuid4())
+        if not record.ad_snapshot and record.job_id:
+            job = self.get_job(record.job_id)
+            if job is not None:
+                record.ad_snapshot = json.dumps(ad_snapshot_from_job(job), ensure_ascii=False)
+        with self.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO applications (
+                    id, job_id, company, position, application_date, platform,
+                    status, cv_used, cover_letter_used, result, error_message, archived_at, starred, ad_snapshot
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record.id,
+                    record.job_id,
+                    record.company,
+                    record.position,
+                    record.application_date,
+                    record.platform,
+                    record.status,
+                    record.cv_used,
+                    record.cover_letter_used,
+                    record.result,
+                    record.error_message,
+                    record.archived_at,
+                    1 if record.starred else 0,
+                    record.ad_snapshot,
+                ),
+            )
+        return record.id
 
     def get_geocode(self, query: str) -> tuple[float, float, str, str] | None:
         """Return (lat, lon, display_name, cached_at) or None.
@@ -997,47 +972,6 @@ class _DatabaseStoreMixin:
             self.recompute_case_status(ev.case_id)
         return ev, inserted
 
-    def employer_replies_since(self, since: str, *, limit: int = 20) -> list[dict[str, str]]:
-        """Signs of life from employers recorded after ``since`` (ISO time): case events and linked mails.
-
-        Newest first; each item has company, position, kind ('event' or 'mail'), detail and at.
-        """
-        skip = ", ".join("?" for _ in _NOT_A_REPLY)
-        with self.connection() as conn:
-            events = conn.execute(
-                f"""
-                SELECT e.id AS id, c.company, c.position, e.event_type AS detail, e.recorded_at AS at, 'event' AS kind
-                FROM lifecycle_events e JOIN application_cases c ON c.id = e.case_id
-                WHERE e.recorded_at >= ? AND e.event_type NOT IN ({skip})
-                  AND COALESCE(e.source, '') NOT IN ('migration_backfill', 'status_seed')
-                """,
-                (since, *_NOT_A_REPLY),
-            ).fetchall()
-            mails = conn.execute(
-                """
-                SELECT m.id AS id, c.company, c.position, m.subject AS detail, m.created_at AS at, 'mail' AS kind
-                FROM email_messages m JOIN application_cases c ON c.id = m.case_id
-                WHERE m.created_at >= ? AND m.association_status = 'linked'
-                """,
-                (since,),
-            ).fetchall()
-        rows = [dict(r) for r in [*events, *mails]]
-        rows.sort(key=lambda r: r.get("at") or "", reverse=True)
-        return rows[:limit]
-
-    def reactivate_case_applications(self, case_id: str) -> int:
-        """A reply or a new step brings archived applications of this case back to the active list."""
-        with self.connection() as conn:
-            cursor = conn.execute(
-                """
-                UPDATE applications SET archived_at = ''
-                WHERE COALESCE(archived_at, '') <> '' AND job_id <> ''
-                  AND job_id IN (SELECT job_id FROM application_cases WHERE id = ? AND COALESCE(job_id, '') <> '')
-                """,
-                (case_id,),
-            )
-            return int(cursor.rowcount or 0)
-
     @staticmethod
     def _row_to_lifecycle_event(row: Any) -> LifecycleEvent:
         payload_raw = row["payload_json"] or "{}"
@@ -1158,164 +1092,3 @@ class _DatabaseStoreMixin:
             )
             rows = conn.execute(query, parameters).fetchall()
         return [dict(row) for row in rows]
-
-    def resolve_email_association(self, email_id: str, case_id: str) -> None:
-        """Manual user confirmation — sets confirmed flag (rollback-safe)."""
-        from integrations.email_associate import ASSOCIATION_POLICY_VERSION
-
-        with self.connection() as conn:
-            conn.execute(
-                """
-                UPDATE email_messages
-                SET case_id = ?,
-                    association_status = 'linked',
-                    association_confirmed = 1,
-                    association_policy_version = ?,
-                    association_explanation = ?
-                WHERE id = ? OR gmail_id = ?
-                """,
-                (
-                    case_id,
-                    ASSOCIATION_POLICY_VERSION,
-                    f"Manually confirmed link to {case_id}",
-                    email_id,
-                    email_id,
-                ),
-            )
-        self.reactivate_case_applications(case_id)
-        self.add_case_event(
-            CaseEvent(
-                case_id=case_id,
-                event_type=CaseEventType.EMAIL_LINKED.value,
-                payload_json=json.dumps(
-                    {
-                        "email_id": email_id,
-                        "manual": True,
-                        "confirmed": True,
-                        "policy_version": ASSOCIATION_POLICY_VERSION,
-                    }
-                ),
-            )
-        )
-
-    def list_followup_reminders(
-        self, *, status: str = "open", limit: int = 100
-    ) -> list[dict[str, Any]]:
-        with self.connection() as conn:
-            rows = conn.execute(
-                """
-                SELECT * FROM followup_reminders WHERE status = ?
-                ORDER BY due_at ASC, created_at DESC LIMIT ?
-                """,
-                (status, limit),
-            ).fetchall()
-        out = [dict(r) for r in rows]
-        for row in out:
-            row["auto_send"] = 0
-        return out
-
-    def update_followup_reminder(self, reminder_id: str, **fields: Any) -> None:
-        allowed = {"status", "fired_at", "body", "title", "due_at"}
-        updates = {k: v for k, v in fields.items() if k in allowed}
-        if not updates:
-            return
-        sets = ", ".join(f"{k} = ?" for k in updates)
-        values = list(updates.values()) + [reminder_id]
-        with self.connection() as conn:
-            conn.execute(
-                f"UPDATE followup_reminders SET {sets}, auto_send = 0 WHERE id = ?",  # nosec B608  # column names from a fixed allow list
-                values,
-            )
-
-    def list_lifecycle_tasks(
-        self, *, status: str = "open", limit: int = 100
-    ) -> list[dict[str, Any]]:
-        with self.connection() as conn:
-            rows = conn.execute(
-                """
-                SELECT * FROM lifecycle_tasks WHERE status = ?
-                ORDER BY created_at DESC LIMIT ?
-                """,
-                (status, limit),
-            ).fetchall()
-        return [dict(r) for r in rows]
-
-    def lifecycle_dashboard_counts(self) -> dict[str, int]:
-        with self.connection() as conn:
-            by_status: dict[str, int] = {}
-            for r in conn.execute(
-                "SELECT status, COUNT(*) AS c FROM application_cases GROUP BY status"
-            ).fetchall():
-                by_status[str(r["status"])] = int(r["c"])
-            ambiguous = conn.execute(
-                "SELECT COUNT(*) AS c FROM email_messages WHERE association_status = 'ambiguous'"
-            ).fetchone()["c"]
-            open_tasks = conn.execute(
-                "SELECT COUNT(*) AS c FROM lifecycle_tasks WHERE status = 'open'"
-            ).fetchone()["c"]
-        return {
-            "cases_total": sum(by_status.values()),
-            "ambiguous_emails": int(ambiguous),
-            "open_tasks": int(open_tasks),
-            **{f"case_{k}": v for k, v in by_status.items()},
-        }
-
-    @staticmethod
-    def _row_to_job(row: sqlite3.Row) -> Job:
-        data = dict(row)
-        data.pop("updated_at", None)
-        return Job.from_dict(data)
-
-    def get_recruiting_contact_cache(self, cache_key: str) -> dict[str, Any] | None:
-        if not cache_key:
-            return None
-        with self.connection() as conn:
-            row = conn.execute(
-                "SELECT * FROM recruiting_contacts WHERE cache_key = ? "
-                "AND status != 'INVALIDATED' ORDER BY discovered_at DESC LIMIT 1",
-                (cache_key,),
-            ).fetchone()
-        if not row:
-            return None
-        data = dict(row)
-        try:
-            data["payload_json"] = json.loads(data.get("payload_json") or "{}")
-        except json.JSONDecodeError:
-            data["payload_json"] = {}
-        return data
-
-    def list_recruiting_contacts(
-        self,
-        *,
-        job_id: str | None = None,
-        case_id: str | None = None,
-        include_invalidated: bool = False,
-        limit: int = 100,
-    ) -> list[dict[str, Any]]:
-        clauses: list[str] = []
-        params: list[Any] = []
-        if job_id:
-            clauses.append("job_id = ?")
-            params.append(job_id)
-        if case_id:
-            clauses.append("case_id = ?")
-            params.append(case_id)
-        if not include_invalidated:
-            clauses.append("status != 'INVALIDATED'")
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        sql = (
-            f"SELECT * FROM recruiting_contacts {where} "
-            f"ORDER BY discovered_at DESC LIMIT ?"
-        )
-        params.append(limit)
-        with self.connection() as conn:
-            rows = conn.execute(sql, params).fetchall()
-        out: list[dict[str, Any]] = []
-        for row in rows:
-            data = dict(row)
-            try:
-                data["payload_json"] = json.loads(data.get("payload_json") or "{}")
-            except json.JSONDecodeError:
-                data["payload_json"] = {}
-            out.append(data)
-        return out

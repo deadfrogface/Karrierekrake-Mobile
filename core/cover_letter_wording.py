@@ -450,33 +450,6 @@ def _review_of(config: AppConfig) -> Any:
     return getattr(getattr(config, "profile", None), "extract_review", None)
 
 
-def _section_confirmed(config: AppConfig, name: str) -> bool:
-    """Confirmed profile section.
-
-    Mirrors ``core.match_contract.section_confirmed`` when that module is
-    present (debt-gate branch). Without an extract review, profile facts are
-    the user's own data.
-    """
-    review = _review_of(config)
-    try:
-        from core.match_contract import section_confirmed
-    except ImportError:
-        section_confirmed = None  # type: ignore[assignment]
-    if section_confirmed is not None:
-        return bool(section_confirmed(review, name))
-    if review is None:
-        return True
-    if bool(getattr(review, "confirmed", False)):
-        return True
-    if name in (getattr(review, "confirmed_fields", None) or []):
-        return True
-    source = str(getattr(review, "source", "") or "")
-    uncertain = getattr(review, "uncertain_fields", None) or []
-    if source != "cv" and name not in uncertain:
-        return True
-    return False
-
-
 def _debt_blocks(config: AppConfig) -> bool:
     """True when parser debt says the profile must not support a letter.
 
@@ -950,15 +923,6 @@ def _skill_keys(skill: _SkillCompiled, ad_keys: frozenset[str]) -> frozenset[str
     return skill.keys & ad_keys
 
 
-def _profile_gate(config: AppConfig) -> tuple[bool, bool, bool, bool]:
-    return (
-        _debt_blocks(config),
-        _section_confirmed(config, "work_experience"),
-        _section_confirmed(config, "skills"),
-        _section_confirmed(config, "software"),
-    )
-
-
 @dataclass(frozen=True)
 class _CoverBundle:
     facts: tuple[_CoverFact, ...]
@@ -1154,45 +1118,6 @@ def _verb_frame(phrases: list[str]) -> str:
     return f"Zu meinen Aufgaben gehörten dort: {listed}."
 
 
-def _assign_cover_facts(facts: list[_CoverFact]) -> list[tuple[_CoverFact, str]]:
-    """Maximum matching of distinct facts to distinct ad requirements."""
-    if not facts:
-        return []
-    owner: dict[str, int] = {}
-
-    def visit(index: int, seen: set[str]) -> bool:
-        for req in sorted(facts[index].requirements):
-            if req in seen:
-                continue
-            seen.add(req)
-            current = owner.get(req)
-            if current is None or visit(current, seen):
-                owner[req] = index
-                return True
-        return False
-
-    order = sorted(
-        range(len(facts)),
-        key=lambda index: (
-            -facts[index].score,
-            0 if facts[index].kind == "station" else 1,
-            index,
-        ),
-    )
-    for index in order:
-        visit(index, set())
-    pairs = [(facts[index], req) for req, index in owner.items()]
-    pairs.sort(
-        key=lambda item: (
-            item[0].kind != "station",
-            -item[0].score,
-            item[0].fact_id,
-            item[1],
-        )
-    )
-    return pairs
-
-
 _INFLECTION_TAILS = ("em", "en", "er", "es", "e", "s")
 
 
@@ -1232,11 +1157,6 @@ def _bounded_phrase(needle: str, haystack: str) -> bool:
 
 
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
-
-
-def available_cover_references(facts: list[_CoverFact]) -> tuple[str, ...]:
-    """Profile labels that hit the ad. Built from the facts, not from empty text."""
-    return tuple(fact.label for fact, _root in _assign_cover_facts(facts))
 
 
 def _sentences(text: str) -> list[str]:

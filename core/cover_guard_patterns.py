@@ -517,14 +517,6 @@ def _profile_language_alias(token: str, profile_languages: frozenset[str]) -> bo
 _ADJECTIVE_ENDING = re.compile(r"e[mnrs]?")
 
 
-def _language_key(name: str) -> str:
-    folded = clean_text(name or "").casefold().strip()
-    for key, aliases in _LANGUAGE_ALIASES.items():
-        if folded in aliases:
-            return key
-    return folded
-
-
 def _languages_in(text: str, extra: frozenset[str]) -> list[tuple[int, str]]:
     """(position, language key) for every language word in ``text``.
 
@@ -542,3 +534,7 @@ def _languages_in(text: str, extra: frozenset[str]) -> list[tuple[int, str]]:
         for match in re.finditer(rf"(?<!\w){re.escape(alias)}", folded):
             found.append((match.start(), key))
     return sorted(found)
+
+
+def _norm_salutation(line: str) -> str:
+    return re.sub(r"\s+", " ", (line or "").casefold()).strip().rstrip(",;:!. ")

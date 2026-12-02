@@ -33,15 +33,23 @@ from core.cv_llm_settings import (  # noqa: F401  (ausgelagert, Namen bleiben hi
     CV_MODEL_REL,
     INPUT_CONDITIONED_LLM_ERROR_CODES,
     LLM_TIMEOUT_ERROR_CODE,
+    ThinkTokenCount,
+    _LLM_STEP_SOURCES,
+    _LLM_STEP_TIMING,
+    _THINK_CLOSE,
+    _THINK_OPEN,
+    _blank_llm_step,
     _child_stamp,
+    _construct_llama,
     _fallback_physical_count,
     _gguf_chat_prompt_token_count,
     _gguf_chat_prompt_token_ids,
-    _iter_chat_completion,
+    _interesting_load_line,
     _linux_physical_cpu_count,
-    _prefill_prompt_blocks,
+    _llm_totals,
     _prefix_reuse_from_stderr,
     _sample_private_commit,
+    _tok_per_s,
     completion_token_budget,
     logger,
     thread_reserve,
@@ -462,6 +470,126 @@ def _prompt_ids_for_prefill(llm: Any, messages: list[dict[str, Any]]) -> list[in
     return _gguf_chat_prompt_token_ids(llm, messages)
 
 
+def _prefill_prompt_blocks(
+    llm: Any,
+    token_ids: list[int],
+    *,
+    origin: dict[str, float | None],
+    start: int = 0,
+    split_at: int = 0,
+    after_split: Any = None,
+) -> bool:
+    """Eval the prompt in ``n_batch`` blocks and report each block.
+
+    ``create_chat_completion`` then sees the same token ids and can reuse
+    the prefix instead of evaluating it again.
+    """
+    from core.cv_phase_events import append_phase_event, emit_diag
+
+    if not token_ids:
+        return False
+    n_batch = int(getattr(llm, "n_batch", 512) or 512)
+    if n_batch < 1:
+        n_batch = 512
+    # ``start`` tokens are already evaluated (restored fixed part). A block never crosses ``split_at``, so the
+    # fixed part is evaluated in the same blocks whether it is stored afterwards or was loaded.
+    done = max(0, int(start))
+    blocks = 0
+    while done < len(token_ids):
+        end = min(done + n_batch, len(token_ids))
+        if done < split_at < end:
+            end = split_at
+        block = token_ids[done:end]
+        before, _before_delta = _child_stamp(origin)
+        llm.eval(block)
+        after, t_mono = _child_stamp(origin)
+        done = end
+        blocks += 1
+        if done == split_at and callable(after_split):
+            after_split()
+        append_phase_event(
+            {
+                "phase": "prompt",
+                "prompt_tokens_done": done,
+                "t_mono": t_mono,
+                "block_s": after - before,
+            }
+        )
+    prefill_line = "cv_llm_prompt_prefill n_prompt=%s n_batch=%s blocks=%s" % (
+        len(token_ids),
+        n_batch,
+        blocks,
+    )
+    logger.info("%s", prefill_line)
+    emit_diag(prefill_line)
+    return True
+
+
+def _iter_chat_completion(
+    llm: Any,
+    *,
+    prefilled: bool,
+    n_prompt: int,
+    **kwargs: Any,
+):
+    """Stream one completion. After a prefill, log whether the prefix was reused."""
+    kwargs["stream"] = True
+    if not prefilled:
+        return llm.create_chat_completion(**kwargs)
+
+    import contextlib
+    import io
+
+    n_before = int(getattr(llm, "n_tokens", 0) or 0)
+    eval_tokens = {"n": 0}
+    original_eval = getattr(llm, "eval", None)
+
+    def _counting_eval(tokens: Any, *args: Any, **eval_kwargs: Any) -> Any:
+        eval_tokens["n"] += len(list(tokens))
+        return original_eval(tokens, *args, **eval_kwargs)
+
+    blob = io.StringIO()
+    previous_verbose = getattr(llm, "verbose", False)
+    try:
+        llm.verbose = True
+    except (AttributeError, TypeError):
+        pass
+    if callable(original_eval):
+        llm.eval = _counting_eval
+    stream = llm.create_chat_completion(**kwargs)
+    iterator = iter(stream)
+    try:
+        with contextlib.redirect_stderr(blob):
+            try:
+                first = next(iterator)
+            except StopIteration:
+                first = None
+    finally:
+        if callable(original_eval):
+            llm.eval = original_eval
+        try:
+            llm.verbose = previous_verbose
+        except (AttributeError, TypeError):
+            pass
+    reused, remaining = _prefix_reuse_from_stderr(blob.getvalue())
+    prefix_line = (
+        "cv_llm_prompt_prefix reused=%s remaining_prompt_eval=%s "
+        "n_prompt=%s n_tokens_before=%s first_chunk_eval_tokens=%s"
+        % (reused, remaining, n_prompt, n_before, eval_tokens["n"])
+    )
+    logger.info("%s", prefix_line)
+    from core.cv_phase_events import emit_diag
+
+    emit_diag(prefix_line)
+
+    def _chunks():
+        if first is not None:
+            yield first
+        yield from iterator
+
+    return _chunks()
+
+
 def ensure_cv_llm_ready() -> str:
     """Return ``http`` or ``inprocess`` once a usable CV LLM path is ready.
 
@@ -490,14 +618,6 @@ def ensure_cv_llm_ready() -> str:
             "Bitte Karrierekrake neu installieren. Es wurde nichts übernommen.",
         )
     return "inprocess"
-
-
-def _interesting_load_line(line: str) -> bool:
-    """Buffer-type and CPU-feature lines from llama.cpp. Nothing else."""
-    text = line.strip()
-    if "model buffer" in text or "compute buffer" in text:
-        return True
-    return text.startswith("CPU :")
 
 
 def _log_llama_load_lines(blob: str) -> None:
@@ -574,108 +694,7 @@ def llama_build_report_text() -> str:
     return format_llama_build_report(info, names)
 
 
-def _construct_llama(llama_cls: Any, **kwargs: Any) -> tuple[Any, str]:
-    """Construct Llama. ``verbose`` stays false so llama.cpp does not write fd 2.
-
-    Native llama.cpp writes to file descriptor 2 and bypasses Python logging.
-    The import child discards that descriptor. This function does not turn
-    the llama logger on.
-    """
-    import contextlib
-    import io
-
-    blob = io.StringIO()
-    kwargs["verbose"] = False
-    # File-backed weights. A private copy of the GGUF is commit charge the
-    # #69 job peak counts. mlock would pin that copy.
-    kwargs["use_mmap"] = True
-    kwargs["use_mlock"] = False
-    with contextlib.redirect_stderr(blob):
-        llm = llama_cls(**kwargs)
-    return llm, blob.getvalue()
-
-
-_THINK_OPEN = "<think>"
-_THINK_CLOSE = "</think>"
-
-
-class ThinkTokenCount:
-    """Stream chunks inside a think block, including a count of zero.
-
-    One chunk is one token. ``reasoning_content`` counts as a think token.
-    Content before ``<think>`` and after ``</think>`` does not. The total
-    stays 0 when ``/no_think`` keeps the block out of the stream.
-    """
-
-    def __init__(self) -> None:
-        self.total = 0
-        self._inside = False
-        self._tail = ""
-
-    def note(self, content: str | None, reasoning: str | None = None) -> None:
-        if reasoning:
-            self.total += 1
-        if content:
-            self._note_content(str(content))
-
-    def _note_content(self, piece: str) -> None:
-        buf = self._tail + piece
-        counted = False
-        while True:
-            if not self._inside:
-                idx = buf.find(_THINK_OPEN)
-                if idx < 0:
-                    break
-                self._inside = True
-                buf = buf[idx + len(_THINK_OPEN) :]
-                counted = True
-            else:
-                idx = buf.find(_THINK_CLOSE)
-                if idx < 0:
-                    counted = True
-                    break
-                counted = True
-                self._inside = False
-                buf = buf[idx + len(_THINK_CLOSE) :]
-        if counted:
-            self.total += 1
-        keep = max(len(_THINK_OPEN), len(_THINK_CLOSE)) - 1
-        self._tail = buf[-keep:] if buf else ""
-
-
-def _tok_per_s(tokens: int, seconds: float) -> float:
-    """Tokens per second. ``0`` when either side is not a positive duration."""
-    if tokens <= 0 or seconds <= 0:
-        return 0.0
-    return round(float(tokens) / float(seconds), 3)
-
-
-def _blank_llm_step() -> dict[str, Any]:
-    """Numeric timings plus fixed identifiers. No free text."""
-    return {
-        "prompt_tokens": 0,
-        "prompt_eval_s": 0.0,
-        "prompt_tok_per_s": 0.0,
-        "gen_tokens": 0,
-        "gen_s": 0.0,
-        "gen_tok_per_s": 0.0,
-        "n_threads": 0,
-        "physical_cores": 0,
-        "physical_cores_source": "",
-        "ggml_cpu_isa": "",
-        "ggml_cpu_backend": "",
-        "timing_source": "",
-        "peak_job_memory_used_bytes": 0,
-        "peak_counter": "PeakJobMemoryUsed",
-    }
-
-
-_LLM_STEP_SOURCES = frozenset({"", "psutil", "fallback"})
-_LLM_STEP_TIMING = frozenset({"", "llama_perf_context", "phase_clock"})
 _last_llm_step: dict[str, Any] = _blank_llm_step()
-
-
-_llm_totals: dict[str, float] = {"calls": 0, "load_s": 0.0, "prompt_eval_s": 0.0, "gen_s": 0.0}
 
 
 def llm_totals() -> dict[str, float]:

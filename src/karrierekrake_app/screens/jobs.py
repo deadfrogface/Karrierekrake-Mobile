@@ -1,8 +1,6 @@
 """Jobs tab: search the Bundesagentur, see why a job fits, draft a checked letter, record the application."""
 from __future__ import annotations
 
-import webbrowser
-
 import toga
 from toga.style import Pack
 
@@ -77,7 +75,14 @@ class JobsScreen:
         note = ui.text("", muted=True)
 
         async def draft(_w):
-            note.text = t("Anschreiben wird erstellt …", "Writing the cover letter …")
+            if not self.services.purchase.allowed(job.id):
+                await self.offer_full_version()
+                return
+            if self.services.cloud_state("cover") == "needs_consent" and not await self.ask_cloud_consent():
+                note.text = t("Ohne Cloud-KI: nur das geprüfte Grundgerüst aus deinem Profil.",
+                              "Without cloud AI: only the checked draft from your profile.")
+            else:
+                note.text = t("Anschreiben wird erstellt …", "Writing the cover letter …")
             text, problem = await ui.in_background(self.services.draft_cover_letter, job)
             letter.value = text
             note.text = (t("Geprüft: nichts erfunden. Lies es vor dem Absenden selbst.",
@@ -86,7 +91,9 @@ class JobsScreen:
                                 f"No cover letter possible ({problem}). Complete your profile."))
 
         async def applied(_w):
-            self.services.record_application(job, letter=letter.value or "")
+            if not self.services.record_application(job, letter=letter.value or ""):
+                await self.offer_full_version()
+                return
             await self.app.main_window.dialog(toga.InfoDialog(
                 t("Gespeichert", "Saved"), t("Die Bewerbung steht jetzt unter „Bewerbungen“.",
                                              "The application is now under “Applications”.")))
@@ -95,7 +102,25 @@ class JobsScreen:
         parts += [ui.heading(t("Anschreiben", "Cover letter")), letter, note,
                   ui.button(t("Anschreiben erstellen", "Write cover letter"), draft, primary=True),
                   ui.button(t("Als beworben speichern", "Save as applied"), applied),
-                  ui.button(t("Anzeige im Browser öffnen", "Open ad in browser"),
-                            lambda w: webbrowser.open(url) if url.startswith("https://") else None),
+                  ui.button(t("Anzeige im Browser öffnen", "Open ad in browser"), lambda w: ui.open_url(url)),
                   ui.button(t("Zurück", "Back"), self.stack.back)]
         self.stack.show(ui.column(*parts))
+
+    async def ask_cloud_consent(self) -> bool:
+        """Before the first transfer: say exactly what goes to the provider; nothing is sent without a yes."""
+        from karrierekrake_app.texts import CLOUD_TITLE, CLOUD_WHAT
+
+        provider = self.services.cloud_provider_label() or t("Cloud-Anbieter", "cloud provider")
+        agreed = await self.app.main_window.dialog(toga.ConfirmDialog(
+            t(*CLOUD_TITLE), ui.wrap(t(*CLOUD_WHAT).format(provider=provider), 60)))
+        if agreed:
+            self.services.set_cloud_consent(True)
+        return bool(agreed)
+
+    async def offer_full_version(self) -> None:
+        from karrierekrake_app.texts import TRIAL_USED
+
+        limit = self.services.purchase.status().limit
+        if await self.app.main_window.dialog(toga.ConfirmDialog(
+                t("Gratis-Test aufgebraucht", "Free trial used up"), t(*TRIAL_USED).format(limit=limit))):
+            self.app.show_purchase()

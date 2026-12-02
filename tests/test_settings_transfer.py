@@ -86,7 +86,7 @@ def test_settings_page_export_then_import(tmp_path, monkeypatch, qtbot):
     cfg = service.load()
     cfg.settings.archive_after_days = 30
     service.save(cfg)
-    monkeypatch.setattr(settings, "confirm_action", lambda *a, **k: True)
+    monkeypatch.setattr("desktop.widgets.confirm_dialog.confirm_action", lambda *a, **k: True)
     page = settings.SettingsPage(service)
     qtbot.addWidget(page)
     page.load_from_config()
