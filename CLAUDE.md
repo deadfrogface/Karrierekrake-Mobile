@@ -18,7 +18,7 @@ Offene Aufgaben gehören als GitHub-Issues ins Repo (Labels: bug, feature, relea
 
 **DFF Studios ist das Gedächtnis des Studios.** Erinnerungen, Entscheidungen, Fristen, Musik, Ideen und Projektstand liegen dort – nicht nur in diesem Repo.
 - Start: Das Studio-Briefing (Regeln, Fokus, Fristen, rote Checks, Issues mit Label `claude`) kommt per Hook. Fehlt es (Hintergrund-Agent, anderes Werkzeug, Cloud), selbst holen:
-  `node node_modules/electron/cli.js scripts/dff.js brief --repo=<owner/name>` und `… scripts/dff.js project <name>` im Ordner `C:\Users\Lenovo\Desktop\dff-studios` (Skill „dff-studio“).
+  `node node_modules/electron/cli.js scripts/dff.js brief --repo=<owner/name>` und `… scripts/dff.js project <name>` im Ordner `%USERPROFILE%\Desktop\dff-studios` (Skill „dff-studio“).
 - Was dort steht, hat Vorrang vor eigenen Annahmen. Nichts neu entscheiden, was dort schon entschieden ist.
 - Unterwegs: Größere Ergebnisse als Neuigkeit eintragen (`… scripts/dff.js news "<Projekt>: <kurz>" --project=<id>`); neue Entscheidungen, Risiken und Blocker in `.dff/status.json`.
 - Studio-Daten nur über die DFF-CLI ändern, Schreiben erst mit `--dry`, Buchungen (`books`) nie.
@@ -35,7 +35,8 @@ DFF Studios zeigt den Software-Check im Projekt an. Vor jedem Push: `node .dff/a
 - **Electron:** `contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`, CSP, `will-navigate` und `setWindowOpenHandler` sperren, `shell.openExternal` nur mit Allowlist.
 - **Kein `innerHTML` mit Nutzer- oder KI-Text**, kein `eval`, kein `shell=True`, TLS-Prüfung nie abschalten.
 - **Neue Pakete** nur mit fester Version, mindestens zwei Wochen alt, nachweislich vorhanden, Begründung im Commit.
-- **KI-Modelle:** nur GGUF/safetensors, feste Revision, SHA-256 nach dem Download prüfen. Lebensläufe und Rechnungsdaten gehen nie an Cloud-KI.
+- **KI-Modelle:** nur GGUF/safetensors, feste Revision, SHA-256 nach dem Download prüfen. Rechnungsdaten gehen nie an Cloud-KI.
+  **Handy-App (Entscheidung des Nutzers, 02.12.2026):** nur Cloud-KI, kein lokales Modell; Profil-/Lebenslaufdaten gehen nur nach ausdrücklicher, widerrufbarer Einwilligung an den gewählten Anbieter (`docs/project/HANDY_KAUF_UND_CLOUD_KI.md`).
 - **Keine finalen Texte** (Store, Onboarding, Fehlermeldungen): Entwürfe mit `TODO(Text)` markieren, der Nutzer schreibt. Kein Blau, kein Lila-Verlauf, nicht Inter als Standard.
 - **Echtdaten:** Tests nur gegen Testdaten, Schreiben auf Server/Live-Daten nur nach Trockenlauf, Deploy macht der Nutzer.
 - **„Fertig“ heißt Beweis:** Befehl und Ausgabe der Tests im Verlauf; die Testanzahl muss > 0 sein.

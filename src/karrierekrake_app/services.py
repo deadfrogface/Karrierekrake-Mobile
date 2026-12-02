@@ -34,6 +34,9 @@ class AppServices:
         self.config_dir = self.data_dir / "config"
         self.config_dir.mkdir(exist_ok=True)
         self._db: Database | None = None
+        from karrierekrake_app.purchase import Purchase
+
+        self.purchase = Purchase(self.data_dir)
 
     # --- profile and settings -------------------------------------------------------------------------------
     @property
@@ -97,15 +100,45 @@ class AppServices:
                                                     *[m for m in job.match_reasons or [] if m.startswith(("✗", "⚠"))]]]
         return good[:8], check[:8]
 
+    # --- cloud AI (the phone's only AI; nothing leaves the phone without consent) --------------------------------
+    def cloud_state(self, task: str = "cover") -> str:
+        """'off' (not set up for this task), 'needs_consent' (set up, not yet agreed) or 'on'."""
+        from core import cloud_ai
+
+        settings = cloud_ai.load_settings()
+        if not (settings.provider and settings.model and settings.uses(task)
+                and cloud_ai.load_api_key(settings.provider)):
+            return "off"
+        return "on" if settings.consent_version >= cloud_ai.CONSENT_VERSION else "needs_consent"
+
+    def cloud_provider_label(self) -> str:
+        from core import cloud_ai
+
+        settings = cloud_ai.load_settings()
+        provider = cloud_ai.PROVIDERS.get(settings.provider)
+        return provider.label if provider else ""
+
+    def set_cloud_consent(self, agreed: bool) -> None:
+        """Record or withdraw consent. Withdrawing stops every transfer at once; key and choices stay."""
+        from dataclasses import replace
+
+        from core import cloud_ai
+
+        settings = cloud_ai.load_settings()
+        cloud_ai.save_settings(replace(settings, consent_version=cloud_ai.CONSENT_VERSION if agreed else 0))
+
     # --- cover letter -----------------------------------------------------------------------------------------
     def draft_cover_letter(self, job: Job) -> tuple[str, str]:
         """(text, problem). The checked letter from the profile; with a cloud model set up, its refined version."""
         from core.cover_letter import compose_cover_letter
 
+        if not self.purchase.allowed(job.id):
+            return "", "trial_used"
         config = self.load_config()
         seed = compose_cover_letter(job, config)
         if not seed.ok:
             return "", seed.reason_code
+        self.purchase.record(job.id)
         try:
             from core.cloud_ai import active_settings
 
@@ -121,6 +154,10 @@ class AppServices:
 
     # --- applications -----------------------------------------------------------------------------------------
     def record_application(self, job: Job, *, letter: str = "") -> str:
+        """Save the application; '' when the free trial is used up (the screen offers the full version)."""
+        if not self.purchase.allowed(job.id):
+            return ""
+        self.purchase.record(job.id)
         record = ApplicationRecord(job_id=job.id, company=job.company, position=job.title,
                                    application_date=utc_now_iso(), platform=job.source,
                                    status=JobStatus.APPLIED.value, cover_letter_used=letter[:20000])

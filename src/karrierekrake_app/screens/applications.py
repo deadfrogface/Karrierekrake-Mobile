@@ -1,7 +1,6 @@
 """Applications tab: list (active / archive / starred), details with the saved job ad, star, archive, withdraw."""
 from __future__ import annotations
 
-import webbrowser
 from datetime import date
 
 import toga
@@ -83,7 +82,7 @@ class ApplicationsScreen:
             draft = build_action_draft(ReplyAction.WITHDRAW, {"id": rec.id, "company": rec.company,
                                                               "position": rec.position},
                                        applicant_name=config.application.full_name)
-            webbrowser.open(f"mailto:?subject={quote(draft.subject)}&body={quote(draft.body)}")
+            ui.open_url(f"mailto:?subject={quote(draft.subject)}&body={quote(draft.body)}")
             db.set_application_result(rec.id, t(f"Zurückgezogen am {date.today():%d.%m.%Y}",
                                                 f"Withdrawn on {date.today():%Y-%m-%d}"))
             self.refresh()

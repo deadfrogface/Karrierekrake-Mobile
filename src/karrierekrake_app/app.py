@@ -16,6 +16,9 @@ class Karrierekrake(toga.App):
     def startup(self) -> None:
         # Tests and the desktop preview can point the app at another folder; on the phone it is the app's own one.
         self.services = AppServices(os.environ.get("KARRIEREKRAKE_APP_DATA") or self.paths.data)
+        from karrierekrake_app.billing import default_billing
+
+        self.billing = default_billing(self)
         config = self.services.load_config()
         ui.set_language(getattr(config.settings, "language", "de") or "de")
         from karrierekrake_app.screens.applications import ApplicationsScreen
@@ -43,6 +46,20 @@ class Karrierekrake(toga.App):
         self.main_window.content = self.tabs
         self.main_window.show()
         self._reply_task = asyncio.ensure_future(self.watch_replies())
+        self._purchase_task = asyncio.ensure_future(self.refresh_purchase())
+
+    async def refresh_purchase(self) -> None:
+        """Ask Google Play once per start whether the full version is owned (refunds, promo codes, new phone)."""
+        try:
+            await self.services.purchase.refresh(self.billing)
+        except Exception:  # noqa: BLE001 - the stored state stays; the user can restore by hand
+            return
+        self.pages["settings"].refresh_purchase()
+
+    def show_purchase(self) -> None:
+        """Open Settings at the full-version section (from the trial dialog)."""
+        self.tabs.current_tab = len(self.tabs.content) - 1
+        self.pages["settings"].show_purchase()
 
     def on_tab(self, widget, **_kwargs) -> None:
         current = widget.current_tab.text if widget.current_tab is not None else ""
