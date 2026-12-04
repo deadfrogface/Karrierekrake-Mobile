@@ -7,7 +7,7 @@ import os
 import toga
 
 from karrierekrake_app import ui
-from karrierekrake_app.services import AppServices
+from karrierekrake_app.wiring import build_services
 
 REPLY_CHECK_SECONDS = 60
 
@@ -15,7 +15,7 @@ REPLY_CHECK_SECONDS = 60
 class Karrierekrake(toga.App):
     def startup(self) -> None:
         # Tests and the desktop preview can point the app at another folder; on the phone it is the app's own one.
-        self.services = AppServices(os.environ.get("KARRIEREKRAKE_APP_DATA") or self.paths.data)
+        self.services = build_services(os.environ.get("KARRIEREKRAKE_APP_DATA") or self.paths.data)
         from karrierekrake_app.billing import default_billing
 
         self.billing = default_billing(self)

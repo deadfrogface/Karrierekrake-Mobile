@@ -92,3 +92,77 @@ def test_cloud_ai_needs_key_model_and_consent(tmp_path, monkeypatch):
 
 def test_cloud_ai_loads_without_toga():
     assert "toga" not in _loaded_after_import("karrierekrake_app.cloud_ai")
+
+
+# --- app services (core) ----------------------------------------------------------------------------------------
+
+class _Gate:
+    def __init__(self, free: int) -> None:
+        self.free, self.used = free, []
+
+    def allowed(self, job_id: str) -> bool:
+        return job_id in self.used or len(self.used) < self.free
+
+    def record(self, job_id: str) -> None:
+        if job_id not in self.used:
+            self.used.append(job_id)
+
+
+class _Cloud:
+    def __init__(self, text: str = "") -> None:
+        self.text, self.consent = text, None
+
+    def state(self, task: str = "cover") -> str:
+        return "on" if self.text else "off"
+
+    def provider_label(self) -> str:
+        return "Test-KI"
+
+    def set_consent(self, agreed: bool) -> None:
+        self.consent = agreed
+
+    def refine_cover(self, job, config) -> str:
+        return self.text
+
+
+def test_services_work_with_any_gate_and_cloud(tmp_path):
+    from core.models import Job
+    from karrierekrake_app.services import AppServices
+
+    gate, cloud = _Gate(free=1), _Cloud()
+    services = AppServices(tmp_path / "data", purchase=gate, cloud=cloud)
+    first, second = (Job(id=i, source="bundesagentur", title="Bürokraft", company="Muster GmbH") for i in ("a", "b"))
+    for job in (first, second):
+        services.db.upsert_job(job)
+    assert services.record_application(first) and services.record_application(second) == ""
+    assert services.draft_cover_letter(second) == ("", "trial_used") and gate.used == ["a"]
+    services.set_cloud_consent(True)
+    assert cloud.consent is True and services.cloud_state() == "off" and services.cloud_provider_label() == "Test-KI"
+
+
+def test_services_numbers_come_from_their_config():
+    from karrierekrake_app.services import SETTINGS
+
+    assert SETTINGS["search_max_results"] == 40 and SETTINGS["search_default_radius_km"] == 25
+    assert SETTINGS["fit_lines_max"] == 8 and SETTINGS["cover_letter_max_chars"] == 20000
+
+
+def test_services_load_without_toga_store_or_cloud_adapter():
+    code = (f"import sys; sys.path[:0] = [{str(ROOT / 'src')!r}, {str(ROOT)!r}]; import karrierekrake_app.services; "
+            "print(sorted(m for m in sys.modules if m.split('.')[0] in ('toga', 'java') or m.startswith("
+            "('karrierekrake_app.purchase', 'karrierekrake_app.billing', 'karrierekrake_app.cloud_ai', "
+            "'karrierekrake_app.android', 'karrierekrake_app.keystore', 'karrierekrake_app.ui'))))")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "[]"
+
+
+def test_wiring_builds_the_real_systems(tmp_path):
+    from karrierekrake_app.cloud_ai import CloudAi
+    from karrierekrake_app.purchase import Purchase
+    from karrierekrake_app.wiring import build_services
+
+    services = build_services(tmp_path / "data")
+    assert isinstance(services.purchase, Purchase) and isinstance(services.cloud, CloudAi)
+    import keyring
+
+    assert type(keyring.get_keyring()).__name__ == "AppFolderKeyring"
