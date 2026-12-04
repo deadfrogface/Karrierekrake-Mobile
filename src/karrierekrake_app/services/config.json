@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "search_max_results": 40,
+  "search_default_radius_km": 25,
+  "published_within_days_fallback": 14,
+  "fit_lines_max": 8,
+  "archive_after_days_fallback": 14,
+  "replies_remembered": 200,
+  "cover_letter_max_chars": 20000
+}

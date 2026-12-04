@@ -1,10 +1,10 @@
 {
   "project": "Karrierekrake",
   "stage": "Alpha",
-  "updated": "2026-12-02T15:03:19.000Z",
-  "now": "Eigener Kauf (Google Play, Gratis-Test) und Cloud-KI mit Einwilligung im Zweig claude/kauf-cloud-ki – wartet auf Prüfung und Merge.",
+  "updated": "2026-12-04T12:00:00.000Z",
+  "now": "Systeme getrennt (Kern ohne Toga, Kauf und Cloud-KI als Adapter, Importregel-Test) im Zweig claude/systeme-trennen – wartet auf Prüfung und Merge.",
   "next": [
-    "Desktop-PRs (Port 221/215, dann Handy-App kostenlos) und diesen PR prüfen und mergen",
+    "PR „Systeme trennen“ prüfen und mergen",
     "Play Console: In-App-Produkt „vollversion“ anlegen, Testkauf mit Lizenztester auf echtem Handy",
     "Support-Adresse in store.json und config/commercial_release.json eintragen",
     "Einwilligungs- und Datenschutztexte final formulieren (TODO(Text))",
@@ -18,6 +18,11 @@
   "color": "#3f7a55",
   "icon": "assets/brand/icons/icon-256.png",
   "log": [
+    {
+      "date": "2026-12-04",
+      "summary": "Handy-App in Systeme getrennt: services (Kern ohne Toga), purchase, billing, android, cloud_ai, keystore, ui, wiring; Importregel-Test und ARCHITECTURE.md; tests_mobile 23 → 43 grün.",
+      "by": "Claude Code"
+    },
     {
       "date": "2026-12-02",
       "summary": "Kauf über Google Play (Schnittstelle, Gratis-Test 3 Bewerbungen, sales_enabled aus), „Desktop gekauft? Code einlösen“, Einwilligung vor Cloud-KI mit Widerruf, gemeinsamer Code auf Desktop-Stand; 23 Handy-Tests grün, Check 96 %.",

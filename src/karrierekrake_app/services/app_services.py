@@ -5,6 +5,7 @@ long work (search, AI) runs in a background thread so the UI never freezes.
 """
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -12,6 +13,9 @@ from pathlib import Path
 from core.config import AppConfig, empty_app_config, load_config, save_config
 from core.database import Database
 from core.models import ApplicationRecord, Job, JobStatus, utc_now_iso
+from karrierekrake_app.contracts import CloudAssist, PurchaseGate
+
+SETTINGS: dict = json.loads(Path(__file__).with_name("config.json").read_text(encoding="utf-8"))
 
 
 @dataclass
@@ -21,22 +25,22 @@ class SearchOutcome:
 
 
 class AppServices:
-    """One instance per app. ``data_dir`` is the app's private folder on the phone."""
+    """One instance per app. ``data_dir`` is the app's private folder on the phone.
 
-    def __init__(self, data_dir: str | Path) -> None:
+    ``purchase`` (the free trial / full version) and ``cloud`` (cloud AI with consent) are handed in; build the
+    whole thing with ``karrierekrake_app.wiring.build_services``.
+    """
+
+    def __init__(self, data_dir: str | Path, *, purchase: PurchaseGate, cloud: CloudAssist) -> None:
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         # The core finds its files (cloud settings, templates, signature, license) through this variable.
         os.environ["KARRIEREKRAKE_DATA_DIR"] = str(self.data_dir)
-        from karrierekrake_app.keystore import install as install_keystore
-
-        install_keystore(self.data_dir)
         self.config_dir = self.data_dir / "config"
         self.config_dir.mkdir(exist_ok=True)
         self._db: Database | None = None
-        from karrierekrake_app.purchase import Purchase
-
-        self.purchase = Purchase(self.data_dir)
+        self.purchase = purchase
+        self.cloud = cloud
 
     # --- profile and settings -------------------------------------------------------------------------------
     @property
@@ -65,7 +69,7 @@ class AppServices:
         return self._db
 
     # --- jobs -------------------------------------------------------------------------------------------------
-    def search_jobs(self, keyword: str, location: str, radius_km: int = 25) -> SearchOutcome:
+    def search_jobs(self, keyword: str, location: str, radius_km: int | None = None) -> SearchOutcome:
         """Bundesagentur für Arbeit (free, official, no key). Scored and stored like on the desktop."""
         from core.matcher import score_job
         from search.base import PartialResultsError, SearchQuery
@@ -74,9 +78,13 @@ class AppServices:
         keyword = (keyword or "").strip()
         if not keyword:
             return SearchOutcome(error="keyword_missing")
+        if radius_km is None:
+            radius_km = SETTINGS["search_default_radius_km"]
         config = self.load_config()
         query = SearchQuery(keyword=keyword, location=(location or "").strip(), radius_km=radius_km,
-                            max_results=40, published_within_days=int(config.settings.published_within_days or 14))
+                            max_results=SETTINGS["search_max_results"],
+                            published_within_days=int(config.settings.published_within_days
+                                                      or SETTINGS["published_within_days_fallback"]))
         error = ""
         try:
             jobs = BundesagenturSource().search([query])
@@ -98,34 +106,20 @@ class AppServices:
         good = [r.lstrip("✓ ").strip() for r in job.match_reasons or [] if r and not r.startswith(("✗", "⚠"))]
         check = [r.lstrip("✗⚠ ").strip() for r in [*(job.rejection_reasons or []),
                                                     *[m for m in job.match_reasons or [] if m.startswith(("✗", "⚠"))]]]
-        return good[:8], check[:8]
+        most = SETTINGS["fit_lines_max"]
+        return good[:most], check[:most]
 
     # --- cloud AI (the phone's only AI; nothing leaves the phone without consent) --------------------------------
     def cloud_state(self, task: str = "cover") -> str:
         """'off' (not set up for this task), 'needs_consent' (set up, not yet agreed) or 'on'."""
-        from core import cloud_ai
-
-        settings = cloud_ai.load_settings()
-        if not (settings.provider and settings.model and settings.uses(task)
-                and cloud_ai.load_api_key(settings.provider)):
-            return "off"
-        return "on" if settings.consent_version >= cloud_ai.CONSENT_VERSION else "needs_consent"
+        return self.cloud.state(task)
 
     def cloud_provider_label(self) -> str:
-        from core import cloud_ai
-
-        settings = cloud_ai.load_settings()
-        provider = cloud_ai.PROVIDERS.get(settings.provider)
-        return provider.label if provider else ""
+        return self.cloud.provider_label()
 
     def set_cloud_consent(self, agreed: bool) -> None:
         """Record or withdraw consent. Withdrawing stops every transfer at once; key and choices stay."""
-        from dataclasses import replace
-
-        from core import cloud_ai
-
-        settings = cloud_ai.load_settings()
-        cloud_ai.save_settings(replace(settings, consent_version=cloud_ai.CONSENT_VERSION if agreed else 0))
+        self.cloud.set_consent(agreed)
 
     # --- cover letter -----------------------------------------------------------------------------------------
     def draft_cover_letter(self, job: Job) -> tuple[str, str]:
@@ -140,14 +134,9 @@ class AppServices:
             return "", seed.reason_code
         self.purchase.record(job.id)
         try:
-            from core.cloud_ai import active_settings
-
-            if active_settings("cover") is not None:
-                from core.cover_quality import rewrite_cover_letter
-
-                rewrite = rewrite_cover_letter(job, config)
-                if getattr(rewrite, "ok", False) and getattr(rewrite, "text", ""):
-                    return rewrite.text, ""
+            refined = self.cloud.refine_cover(job, config)
+            if refined:
+                return refined, ""
         except Exception:  # noqa: BLE001 - the checked draft is always there
             pass
         return seed.text, ""
@@ -160,18 +149,18 @@ class AppServices:
         self.purchase.record(job.id)
         record = ApplicationRecord(job_id=job.id, company=job.company, position=job.title,
                                    application_date=utc_now_iso(), platform=job.source,
-                                   status=JobStatus.APPLIED.value, cover_letter_used=letter[:20000])
+                                   status=JobStatus.APPLIED.value,
+                                   cover_letter_used=letter[:SETTINGS["cover_letter_max_chars"]])
         return self.db.save_application(record)
 
     def applications(self, *, archived: bool = False, starred_only: bool = False) -> list[ApplicationRecord]:
         config = self.load_config()
-        self.db.archive_inactive_applications(int(getattr(config.settings, "archive_after_days", 14) or 0))
+        days = getattr(config.settings, "archive_after_days", SETTINGS["archive_after_days_fallback"])
+        self.db.archive_inactive_applications(int(days or 0))
         return self.db.list_applications(archived=None if archived else False, starred_only=starred_only)
 
     def new_replies(self) -> list[dict]:
         """Employer replies since the last look (for the in-app pop-up); each reply is reported once."""
-        import json
-
         state_path = self.data_dir / "replies_seen.json"
         try:
             state = json.loads(state_path.read_text(encoding="utf-8"))
@@ -183,7 +172,7 @@ class AppServices:
                 if f"{r['kind']}:{r['id']}" not in state["ids"]]
         if rows:
             state["since"] = max(str(r.get("at") or state["since"]) for r in rows)
-            state["ids"] = (state["ids"] + [f"{r['kind']}:{r['id']}" for r in rows])[-200:]
+            state["ids"] = (state["ids"] + [f"{r['kind']}:{r['id']}" for r in rows])[-SETTINGS["replies_remembered"]:]
             state_path.write_text(json.dumps(state), encoding="utf-8")
         return rows
 

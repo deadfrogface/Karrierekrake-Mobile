@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "touch_height": 48,
+  "margin": 12,
+  "wrap_chars": 38,
+  "colors": {
+    "navy": "#132238",
+    "teal": "#18A999",
+    "muted": "#5b6b7b",
+    "danger_bg": "#f5d6d6",
+    "danger": "#b3261e"
+  },
+  "reply_check_seconds": 60
+}

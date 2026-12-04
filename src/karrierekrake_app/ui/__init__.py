@@ -1,23 +1,30 @@
-"""Small UI helpers for a phone: one column, big touch targets, simple page stack per tab."""
+"""UI system (Toga): small helpers for a phone – one column, big touch targets, simple page stack per tab.
+
+The screens live in ``ui/screens``, texts for consent/purchase in ``ui/texts.py``, sizes and colours in
+``ui/config.json``. The UI talks to the rest only through the app services and the systems' package entries.
+"""
 from __future__ import annotations
 
 import asyncio
+import json
 import textwrap
+from pathlib import Path
 from typing import Callable
 
 import toga
 from toga.style import Pack
 
-TOUCH = 48  # minimum height of tappable controls (Material / Apple guidance)
-MARGIN = 12
-NAVY = "#132238"
-TEAL = "#18A999"
-MUTED = "#5b6b7b"
-DANGER_BG = "#f5d6d6"
-DANGER = "#b3261e"
+SETTINGS: dict = json.loads(Path(__file__).with_name("config.json").read_text(encoding="utf-8"))
+TOUCH = SETTINGS["touch_height"]  # minimum height of tappable controls (Material / Apple guidance)
+MARGIN = SETTINGS["margin"]
+NAVY = SETTINGS["colors"]["navy"]
+TEAL = SETTINGS["colors"]["teal"]
+MUTED = SETTINGS["colors"]["muted"]
+DANGER_BG = SETTINGS["colors"]["danger_bg"]
+DANGER = SETTINGS["colors"]["danger"]
 
 _language = "de"
-WRAP = 38  # characters per line on a phone screen; Toga labels do not wrap by themselves
+WRAP = SETTINGS["wrap_chars"]  # characters per line on a phone screen; Toga labels do not wrap by themselves
 
 
 def wrap(value: str, width: int = WRAP) -> str:
@@ -122,20 +129,14 @@ def open_url(url: str) -> bool:
     url = str(url or "")
     if not url.startswith(("https://", "mailto:")):
         return False
-    try:
-        from java import jclass  # Chaquopy on Android
-    except ImportError:
+    from karrierekrake_app import android
+
+    opened = android.open_view(url, lambda: toga.App.app._impl.native)
+    if opened is None:  # not on Android: the computer's browser or mail program
         import webbrowser
 
         return bool(webbrowser.open(url))
-    try:
-        intent_cls, uri = jclass("android.content.Intent"), jclass("android.net.Uri")
-        intent = intent_cls(intent_cls.ACTION_VIEW, uri.parse(url))
-        intent.addFlags(intent_cls.FLAG_ACTIVITY_NEW_TASK)
-        toga.App.app._impl.native.startActivity(intent)
-        return True
-    except Exception:  # noqa: BLE001 - no app for this link on the phone
-        return False
+    return opened
 
 
 async def in_background(func: Callable, *args):

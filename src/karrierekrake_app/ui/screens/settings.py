@@ -5,9 +5,9 @@ from __future__ import annotations
 import toga
 from toga.style import Pack
 
-from core import cloud_ai
 from core.commercial import mobile_offer
-from karrierekrake_app import texts, ui
+from karrierekrake_app import cloud_ai, ui
+from karrierekrake_app.ui import texts
 from karrierekrake_app.ui import t
 
 
@@ -147,7 +147,7 @@ class SettingsScreen:
                                   ui.button(t("Zurück", "Back"), self.stack.back)))
 
     def _show_consent_state(self, settings: cloud_ai.CloudAiSettings) -> None:
-        agreed = settings.consent_version >= cloud_ai.CONSENT_VERSION
+        agreed = cloud_ai.consent_given(settings)
         self.consent_state.text = ui.wrap(t("Einwilligung erteilt – Daten gehen nur an den gewählten Anbieter."
                                             if agreed else "Keine Einwilligung – es geht nichts an eine Cloud-KI.",
                                             "Consent given – data go to the chosen provider only." if agreed
@@ -161,7 +161,7 @@ class SettingsScreen:
                 self.model.items = [settings.model]
                 self.model.value = settings.model
         self.use_cover.value, self.use_import.value = settings.use_for_cover, settings.use_for_import
-        self.consent.value = settings.consent_version >= cloud_ai.CONSENT_VERSION
+        self.consent.value = cloud_ai.consent_given(settings)
         self._show_consent_state(settings)
         config = self.services.load_config()
         self.popups.value = bool(getattr(config.settings, "reply_popups", True))
