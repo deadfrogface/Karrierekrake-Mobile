@@ -1,0 +1,43 @@
+"""Each system of the phone app on its own: works through its public entry, without the others or Toga."""
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _loaded_after_import(module: str) -> set[str]:
+    code = (f"import sys; sys.path[:0] = [{str(ROOT / 'src')!r}, {str(ROOT)!r}]; import {module}; "
+            "print(' '.join(sorted({m.split('.')[0] for m in sys.modules})))")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    return set(out.stdout.split())
+
+
+# --- Android + billing ------------------------------------------------------------------------------------------
+
+def test_android_is_a_plain_answer_off_the_phone():
+    from karrierekrake_app import android
+
+    assert android.is_android() is False
+    assert android.open_view("https://example.org", lambda: None) is None  # no Chaquopy → caller falls back
+
+
+def test_android_settings_come_from_its_config():
+    from karrierekrake_app.android import play_billing
+
+    assert play_billing.TIMEOUT == 20
+
+
+def test_billing_adapters_meet_the_contract():
+    import asyncio
+
+    from karrierekrake_app.billing import FakeBilling, NoBilling
+
+    for store in (FakeBilling("buy"), NoBilling()):
+        assert callable(store.available) and asyncio.iscoroutinefunction(store.purchase)
+    assert asyncio.run(NoBilling().owned("vollversion")) is None
+
+
+def test_billing_loads_without_toga_or_chaquopy():
+    loaded = _loaded_after_import("karrierekrake_app.billing")
+    assert not loaded & {"toga", "java"}

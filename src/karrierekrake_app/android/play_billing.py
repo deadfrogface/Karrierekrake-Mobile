@@ -1,73 +1,22 @@
-"""Google Play Billing behind a small interface, so the purchase logic is tested without a phone or Play account.
-
-- ``PlayBilling``: the real one on Android (Play Billing Library 7, called from Python through Chaquopy).
-- ``FakeBilling``: for tests and ``briefcase dev`` (``KARRIEREKRAKE_FAKE_BILLING=buy|owned|cancel|pending``).
-- ``NoBilling``: everywhere else (desktop preview, iOS for now): nothing can be bought, nothing breaks.
+"""Google Play Billing on Android (Play Billing Library 7, called from Python through Chaquopy).
 
 One product: the one-time in-app purchase ``vollversion`` (price is set in the Play Console). Play Billing reports
 results through callbacks on the main thread; they are turned into awaitable futures, never blocking waits.
 Purchases are checked on the device only (no own licence server, studio decision); Play itself refunds a purchase
 that is not acknowledged within three days, so every purchase is acknowledged here.
+Implements ``karrierekrake_app.contracts.Billing``; the purchase logic never imports this module.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
-import os
-import sys
-from typing import Literal, Protocol
+
+from karrierekrake_app.android.settings import SETTINGS
+from karrierekrake_app.contracts import Outcome
 
 logger = logging.getLogger(__name__)
 
-Outcome = Literal["purchased", "pending", "cancelled", "already_owned", "unavailable", "error"]
-
-
-class Billing(Protocol):
-    def available(self) -> bool: ...
-
-    async def owned(self, product_id: str) -> bool | None:
-        """True/False when the store answered, None when it could not be asked (offline, no store)."""
-
-    async def purchase(self, product_id: str) -> Outcome: ...
-
-
-class NoBilling:
-    def available(self) -> bool:
-        return False
-
-    async def owned(self, product_id: str) -> bool | None:
-        return None
-
-    async def purchase(self, product_id: str) -> Outcome:
-        return "unavailable"
-
-
-class FakeBilling:
-    """Store stand-in. ``mode``: buy (purchase succeeds), owned (already bought), cancel, pending, error."""
-
-    def __init__(self, mode: str = "buy") -> None:
-        self.mode = mode
-        self.bought = mode == "owned"
-        self.calls: list[str] = []
-
-    def available(self) -> bool:
-        return self.mode != "offline"
-
-    async def owned(self, product_id: str) -> bool | None:
-        self.calls.append(f"owned:{product_id}")
-        return None if self.mode == "offline" else self.bought
-
-    async def purchase(self, product_id: str) -> Outcome:
-        self.calls.append(f"purchase:{product_id}")
-        if self.bought:
-            return "already_owned"
-        if self.mode == "buy":
-            self.bought = True
-            return "purchased"
-        return {"cancel": "cancelled", "pending": "pending", "offline": "unavailable"}.get(self.mode, "error")
-
-
-# --- Android ----------------------------------------------------------------------------------------------------
+TIMEOUT = SETTINGS["store_timeout_seconds"]
 
 _OK, _USER_CANCELED, _ITEM_ALREADY_OWNED = 0, 1, 7
 _PURCHASED, _PENDING = 1, 2  # Purchase.PurchaseState
@@ -123,7 +72,7 @@ class PlayBilling:
         self._state_listener = _State()  # keep a reference while Java holds the proxy
         self._client.startConnection(self._state_listener)
         try:
-            return bool(await asyncio.wait_for(future, 20))
+            return bool(await asyncio.wait_for(future, TIMEOUT))
         except asyncio.TimeoutError:
             return False
 
@@ -143,7 +92,7 @@ class PlayBilling:
         self._ack_listener = _Ack()
         self._client.acknowledgePurchase(params, self._ack_listener)
         try:
-            await asyncio.wait_for(future, 20)
+            await asyncio.wait_for(future, TIMEOUT)
         except asyncio.TimeoutError:
             logger.warning("play billing: acknowledge timed out; retried on the next start")
 
@@ -166,7 +115,7 @@ class PlayBilling:
 
             self._query_listener = _Purchases()
             self._client.queryPurchasesAsync(params, self._query_listener)
-            code, purchases = await asyncio.wait_for(future, 20)
+            code, purchases = await asyncio.wait_for(future, TIMEOUT)
             if code != _OK:
                 return None
             for purchase in purchases:
@@ -193,7 +142,7 @@ class PlayBilling:
 
         self._details_listener = _Details()
         self._client.queryProductDetailsAsync(params, self._details_listener)
-        code, details = await asyncio.wait_for(future, 20)
+        code, details = await asyncio.wait_for(future, TIMEOUT)
         return details[0] if code == _OK and details else None
 
     async def purchase(self, product_id: str) -> Outcome:
@@ -239,16 +188,3 @@ class PlayBilling:
         future = self._purchase_future
         if future is not None:
             self._settle(future, (code, purchases))
-
-
-def default_billing(app=None) -> Billing:
-    """The billing for this run: fake when asked for, Play on Android, otherwise none."""
-    fake = os.environ.get("KARRIEREKRAKE_FAKE_BILLING", "").strip()
-    if fake:
-        return FakeBilling(fake)
-    if hasattr(sys, "getandroidapilevel") and app is not None:
-        try:
-            return PlayBilling(app._impl.native)
-        except Exception:  # noqa: BLE001 - e.g. Play services missing on the device
-            logger.exception("play billing: not available")
-    return NoBilling()

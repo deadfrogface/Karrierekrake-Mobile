@@ -122,20 +122,14 @@ def open_url(url: str) -> bool:
     url = str(url or "")
     if not url.startswith(("https://", "mailto:")):
         return False
-    try:
-        from java import jclass  # Chaquopy on Android
-    except ImportError:
+    from karrierekrake_app import android
+
+    opened = android.open_view(url, lambda: toga.App.app._impl.native)
+    if opened is None:  # not on Android: the computer's browser or mail program
         import webbrowser
 
         return bool(webbrowser.open(url))
-    try:
-        intent_cls, uri = jclass("android.content.Intent"), jclass("android.net.Uri")
-        intent = intent_cls(intent_cls.ACTION_VIEW, uri.parse(url))
-        intent.addFlags(intent_cls.FLAG_ACTIVITY_NEW_TASK)
-        toga.App.app._impl.native.startActivity(intent)
-        return True
-    except Exception:  # noqa: BLE001 - no app for this link on the phone
-        return False
+    return opened
 
 
 async def in_background(func: Callable, *args):

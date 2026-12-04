@@ -20,7 +20,7 @@ from pathlib import Path
 
 from core.commercial.trial import _key, _load, _save
 from core.models import utc_now_iso
-from karrierekrake_app.billing import Billing, Outcome
+from karrierekrake_app.contracts import Billing, Outcome
 
 STORE_CONFIG = Path(__file__).with_name("store.json")
 _LOCK = threading.Lock()
