@@ -14,7 +14,7 @@ from karrierekrake_app.contracts import Billing, Outcome
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["Billing", "Outcome", "NoBilling", "FakeBilling", "PlayBilling", "default_billing"]
+__all__ = ["Billing", "Outcome", "NoBilling", "FakeBilling", "default_billing"]
 
 
 class NoBilling:
@@ -51,14 +51,6 @@ class FakeBilling:
             self.bought = True
             return "purchased"
         return {"cancel": "cancelled", "pending": "pending", "offline": "unavailable"}.get(self.mode, "error")
-
-
-def __getattr__(name: str):
-    if name == "PlayBilling":  # kept reachable under its old name; imports Chaquopy only when used
-        from karrierekrake_app.android.play_billing import PlayBilling
-
-        return PlayBilling
-    raise AttributeError(name)
 
 
 def default_billing(app=None) -> Billing:
