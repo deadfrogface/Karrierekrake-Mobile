@@ -166,3 +166,12 @@ def test_wiring_builds_the_real_systems(tmp_path):
     import keyring
 
     assert type(keyring.get_keyring()).__name__ == "AppFolderKeyring"
+
+
+# --- UI ---------------------------------------------------------------------------------------------------------
+
+def test_ui_sizes_and_colours_come_from_its_config():
+    from karrierekrake_app import ui
+
+    assert ui.TOUCH == 48 and ui.WRAP == 38 and ui.TEAL == "#18A999"
+    assert ui.open_url("http://example.org") is False  # only https:// and mailto: links are opened

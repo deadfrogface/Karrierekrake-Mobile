@@ -6,7 +6,8 @@ import toga
 from toga.style import Pack
 
 from core.commercial import mobile_offer
-from karrierekrake_app import cloud_ai, texts, ui
+from karrierekrake_app import cloud_ai, ui
+from karrierekrake_app.ui import texts
 from karrierekrake_app.ui import t
 
 

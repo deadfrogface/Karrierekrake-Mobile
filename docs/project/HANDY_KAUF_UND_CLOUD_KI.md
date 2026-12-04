@@ -31,7 +31,7 @@ Stand 02.12.2026. Entscheidungen stehen im DFF-Studios-Gedächtnis (Projekt „K
 ## Cloud-KI (einzige KI am Handy)
 
 - Lokale Modelle gibt es am Handy nicht. Cloud-KI nur mit eigenem Schlüssel und Einwilligung.
-- Vor der ersten Übertragung fragt die App (Dialog mit Liste der gesendeten Daten, `texts.CLOUD_WHAT`).
+- Vor der ersten Übertragung fragt die App (Dialog mit Liste der gesendeten Daten, `ui/texts.py` → `CLOUD_WHAT`).
   Ohne Ja geht nichts raus; das Anschreiben bleibt das geprüfte Grundgerüst aus dem Profil.
 - Widerruf: Einstellungen → „Einwilligung widerrufen“ (sofort, Schlüssel bleibt gespeichert).
 - Ändert sich, was gesendet wird: `core.cloud_ai.CONSENT_VERSION` erhöhen, dann fragt die App erneut.

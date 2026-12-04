@@ -108,7 +108,7 @@ class JobsScreen:
 
     async def ask_cloud_consent(self) -> bool:
         """Before the first transfer: say exactly what goes to the provider; nothing is sent without a yes."""
-        from karrierekrake_app.texts import CLOUD_TITLE, CLOUD_WHAT
+        from karrierekrake_app.ui.texts import CLOUD_TITLE, CLOUD_WHAT
 
         provider = self.services.cloud_provider_label() or t("Cloud-Anbieter", "cloud provider")
         agreed = await self.app.main_window.dialog(toga.ConfirmDialog(
@@ -118,7 +118,7 @@ class JobsScreen:
         return bool(agreed)
 
     async def offer_full_version(self) -> None:
-        from karrierekrake_app.texts import TRIAL_USED
+        from karrierekrake_app.ui.texts import TRIAL_USED
 
         limit = self.services.purchase.status().limit
         if await self.app.main_window.dialog(toga.ConfirmDialog(
