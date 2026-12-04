@@ -37,6 +37,9 @@ class AppServices:
         from karrierekrake_app.purchase import Purchase
 
         self.purchase = Purchase(self.data_dir)
+        from karrierekrake_app.cloud_ai import CloudAi
+
+        self.cloud = CloudAi()
 
     # --- profile and settings -------------------------------------------------------------------------------
     @property
@@ -103,29 +106,14 @@ class AppServices:
     # --- cloud AI (the phone's only AI; nothing leaves the phone without consent) --------------------------------
     def cloud_state(self, task: str = "cover") -> str:
         """'off' (not set up for this task), 'needs_consent' (set up, not yet agreed) or 'on'."""
-        from core import cloud_ai
-
-        settings = cloud_ai.load_settings()
-        if not (settings.provider and settings.model and settings.uses(task)
-                and cloud_ai.load_api_key(settings.provider)):
-            return "off"
-        return "on" if settings.consent_version >= cloud_ai.CONSENT_VERSION else "needs_consent"
+        return self.cloud.state(task)
 
     def cloud_provider_label(self) -> str:
-        from core import cloud_ai
-
-        settings = cloud_ai.load_settings()
-        provider = cloud_ai.PROVIDERS.get(settings.provider)
-        return provider.label if provider else ""
+        return self.cloud.provider_label()
 
     def set_cloud_consent(self, agreed: bool) -> None:
         """Record or withdraw consent. Withdrawing stops every transfer at once; key and choices stay."""
-        from dataclasses import replace
-
-        from core import cloud_ai
-
-        settings = cloud_ai.load_settings()
-        cloud_ai.save_settings(replace(settings, consent_version=cloud_ai.CONSENT_VERSION if agreed else 0))
+        self.cloud.set_consent(agreed)
 
     # --- cover letter -----------------------------------------------------------------------------------------
     def draft_cover_letter(self, job: Job) -> tuple[str, str]:
@@ -140,14 +128,9 @@ class AppServices:
             return "", seed.reason_code
         self.purchase.record(job.id)
         try:
-            from core.cloud_ai import active_settings
-
-            if active_settings("cover") is not None:
-                from core.cover_quality import rewrite_cover_letter
-
-                rewrite = rewrite_cover_letter(job, config)
-                if getattr(rewrite, "ok", False) and getattr(rewrite, "text", ""):
-                    return rewrite.text, ""
+            refined = self.cloud.refine_cover(job, config)
+            if refined:
+                return refined, ""
         except Exception:  # noqa: BLE001 - the checked draft is always there
             pass
         return seed.text, ""

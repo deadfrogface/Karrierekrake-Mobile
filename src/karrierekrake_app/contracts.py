@@ -29,3 +29,17 @@ class PurchaseGate(Protocol):
     def allowed(self, job_id: str) -> bool: ...
 
     def record(self, job_id: str) -> None: ...
+
+
+# --- cloud AI (cloud-AI system → app services) ---------------------------------------------------------------------
+
+class CloudAssist(Protocol):
+    def state(self, task: str = "cover") -> str:
+        """'off', 'needs_consent' or 'on'."""
+
+    def provider_label(self) -> str: ...
+
+    def set_consent(self, agreed: bool) -> None: ...
+
+    def refine_cover(self, job, config) -> str:
+        """Refined letter text or '' (then the checked draft stays)."""

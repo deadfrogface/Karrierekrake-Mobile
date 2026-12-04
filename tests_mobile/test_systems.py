@@ -66,3 +66,29 @@ def test_purchase_loads_without_toga_or_store_adapters():
             "print('karrierekrake_app.billing' in sys.modules, 'karrierekrake_app.android' in sys.modules)")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.split() == ["False", "False"]
+
+
+# --- cloud AI ---------------------------------------------------------------------------------------------------
+
+def test_cloud_ai_needs_key_model_and_consent(tmp_path, monkeypatch):
+    monkeypatch.setenv("KARRIEREKRAKE_DATA_DIR", str(tmp_path))
+    from karrierekrake_app import keystore
+
+    keystore.install(tmp_path)
+    from karrierekrake_app import cloud_ai
+
+    cloud = cloud_ai.CloudAi()
+    assert cloud.state("cover") == "off" and cloud.provider_label() == "" and cloud.refine_cover(None, None) == ""
+    cloud_ai.store_api_key("openai", "sk-test-123")
+    cloud_ai.save_settings(cloud_ai.CloudAiSettings(provider="openai", model="gpt-test", use_for_cover=True))
+    assert cloud.state("cover") == "needs_consent" and cloud.state("import") == "off"
+    assert cloud.refine_cover(None, None) == ""  # no consent → nothing is sent
+    cloud.set_consent(True)
+    assert cloud.state("cover") == "on" and cloud_ai.consent_given(cloud_ai.load_settings())
+    assert cloud.provider_label() == cloud_ai.PROVIDERS["openai"].label
+    cloud.set_consent(False)
+    assert cloud.state("cover") == "needs_consent" and cloud_ai.load_api_key("openai") == "sk-test-123"
+
+
+def test_cloud_ai_loads_without_toga():
+    assert "toga" not in _loaded_after_import("karrierekrake_app.cloud_ai")
