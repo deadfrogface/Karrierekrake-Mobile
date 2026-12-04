@@ -19,3 +19,13 @@ class Billing(Protocol):
         """True/False when the store answered, None when it could not be asked (offline, no store)."""
 
     async def purchase(self, product_id: str) -> Outcome: ...
+
+
+# --- purchase gate (purchase logic → app services) -----------------------------------------------------------------
+
+class PurchaseGate(Protocol):
+    """May the user prepare one more application? Counting is per job and idempotent."""
+
+    def allowed(self, job_id: str) -> bool: ...
+
+    def record(self, job_id: str) -> None: ...

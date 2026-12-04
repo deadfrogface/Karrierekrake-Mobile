@@ -6,9 +6,9 @@ Stand 02.12.2026. Entscheidungen stehen im DFF-Studios-Gedächtnis (Projekt „K
 
 - Einmaliger In-App-Kauf `vollversion`, Preis in der Play Console (Vorschlag 9,99 €). Kein Abo, kein eigener Lizenzserver.
 - Gratis-Test: 3 Bewerbungen (Anschreiben erstellen oder „Als beworben speichern“, je Stelle gezählt, nur Hashes).
-- Schalter: `src/karrierekrake_app/store.json` → `sales_enabled` (aus = Alpha, alles frei, kein Kaufknopf).
-- Code: `billing.py` (Schnittstelle, `PlayBilling` für Android, `FakeBilling` für Tests und `briefcase dev`
-  mit `KARRIEREKRAKE_FAKE_BILLING=buy|owned|cancel|pending|offline`), `purchase.py` (Test und Kaufstand).
+- Schalter: `src/karrierekrake_app/purchase/store.json` → `sales_enabled` (aus = Alpha, alles frei, kein Kaufknopf).
+- Code: `contracts.py` (Schnittstelle `Billing`), `android/play_billing.py` (`PlayBilling`), `billing/` (`FakeBilling` für Tests und `briefcase dev`
+  mit `KARRIEREKRAKE_FAKE_BILLING=buy|owned|cancel|pending|offline`), `purchase/` (Test und Kaufstand, `store.json`).
 - Android-Abhängigkeit: `com.android.billingclient:billing:7.1.1` (pyproject.toml).
 
 ### Was nur der Anbieter tun kann (vor dem Verkauf)

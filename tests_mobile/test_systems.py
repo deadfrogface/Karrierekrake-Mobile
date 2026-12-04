@@ -41,3 +41,28 @@ def test_billing_adapters_meet_the_contract():
 def test_billing_loads_without_toga_or_chaquopy():
     loaded = _loaded_after_import("karrierekrake_app.billing")
     assert not loaded & {"toga", "java"}
+
+
+# --- purchase --------------------------------------------------------------------------------------------------
+
+def test_purchase_keeps_its_switch_in_its_own_folder():
+    from karrierekrake_app import purchase
+
+    assert purchase.STORE_CONFIG.parent.name == "purchase" and purchase.STORE_CONFIG.is_file()
+
+
+def test_purchase_is_a_gate_for_the_app_services(tmp_path):
+    from karrierekrake_app.contracts import PurchaseGate
+    from karrierekrake_app.purchase import Purchase, StoreConfig
+
+    gate: PurchaseGate = Purchase(tmp_path, config=StoreConfig())
+    assert gate.allowed("j1") and gate.record("j1") is None
+
+
+def test_purchase_loads_without_toga_or_store_adapters():
+    loaded = _loaded_after_import("karrierekrake_app.purchase")
+    assert not loaded & {"toga", "java"}
+    code = (f"import sys; sys.path[:0] = [{str(ROOT / 'src')!r}, {str(ROOT)!r}]; import karrierekrake_app.purchase; "
+            "print('karrierekrake_app.billing' in sys.modules, 'karrierekrake_app.android' in sys.modules)")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.split() == ["False", "False"]
